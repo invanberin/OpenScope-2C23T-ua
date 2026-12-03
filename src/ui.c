@@ -9,6 +9,7 @@
 #include "settings.h"
 #include "siggen.h"
 #include "scope.h"
+#include "i18n.h"
 #include "usb_msc.h"
 #include "bootloader.h"
 #include "fft.h"
@@ -36,7 +37,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u7"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -423,6 +424,8 @@ static void ui_settings_copy(settings_state_t *dst, const settings_state_t *src)
     dst->scope_afterglow = src->scope_afterglow;
     dst->scope_active_ch = src->scope_active_ch;
     dst->scope_measure_param = src->scope_measure_param;
+    dst->usb_mode = src->usb_mode;
+    dst->language = src->language;
     dst->scope_measure_visible = src->scope_measure_visible;
     dst->scope_h_value_pos = src->scope_h_value_pos;
     dst->scope_h_value_timebase = src->scope_h_value_timebase;
@@ -483,9 +486,12 @@ enum {
     SCOPE_STUB_FRAME_MS = 90,
     DMM_FAST_RENDER_MS = 80,
     DMM_STATS_ZERO_RESET_SAMPLES = 8,
-    SETTINGS_ROW_COUNT = 6,
-    SETTINGS_SELECTABLE_COUNT = 5,
-    SETTINGS_BOOT_EXPORT_ROW = 4,
+    SETTINGS_ROW_COUNT = 8,
+    SETTINGS_SELECTABLE_COUNT = 7,
+    SETTINGS_USB_ROW = 4,
+    SETTINGS_LANG_ROW = 5,
+    SETTINGS_BOOT_EXPORT_ROW = 6,
+    USB_MODE_APPLY_DELAY_MS = 1200,
     SETTINGS_GRID_COLUMNS = 3,
     GEN_PREVIEW_CYCLES = 3,
     GEN_DEFERRED_APPLY_MS = 100,
@@ -694,11 +700,14 @@ static const uint8_t gen_wave_order[] = {
 };
 static const char *const gen_param_labels[] = {"WAVE", "FREQ", "DUTY", "AMP"};
 static const char *const menu_labels[] = {"MULTIMETER", "OSCILLOSCOPE", "SIGNAL GENERATOR", "SETTINGS"};
-static const char *const settings_row_labels[] = {"BEEP", "DISPLAY", "START", "SLEEP", "BOOTLOADER", "INFO"};
+static const char *const settings_row_labels[] = {"BEEP", "DISPLAY", "START", "SLEEP", "USB", "LANGUAGE", "BOOTLOADER", "INFO"};
 static const char *const startup_labels[] = {"MENU", "DMM", "SCOPE", "GEN"};
 static const char *const beep_level_labels[] = {"OFF", "LOW", "MEDIUM", "HIGH", "MAX"};
 static const char *const brightness_level_labels[] = {"DIM", "LOW", "MEDIUM", "HIGH", "BRIGHT"};
 static const char *const sleep_labels[] = {"OFF", "10 MIN", "20 MIN", "30 MIN"};
+static const char *const usb_mode_labels[] = {"DISK+COM", "COM", "DISK"};
+static const char *const language_labels[] = {"ENGLISH", "\xD0\xA3\xD0\x9A\xD0\xA0\xD0\x90\xD0\x87\xD0\x9D\xD0\xA1\xD0\xAC\xD0\x9A\xD0\x90"};
+static uint16_t usb_mode_apply_ms; // >0: режим USB змінено, перенумерація після паузи
 static const uint8_t beep_level_percent[SETTINGS_LEVEL_COUNT] = {0, 10, 50, 75, 100};
 static const uint8_t brightness_level_percent[SETTINGS_LEVEL_COUNT] = {20, 40, 60, 80, 100};
 
@@ -7164,6 +7173,12 @@ static const char *settings_value_text(uint8_t row, char out[12]) {
         uint8_t sleep = ui_settings.sleep_enabled < SETTINGS_SLEEP_COUNT ? ui_settings.sleep_enabled : 0u;
         return sleep_labels[sleep];
     }
+    if (row == SETTINGS_USB_ROW) {
+        return usb_mode_labels[ui_settings.usb_mode < SETTINGS_USB_COUNT ? ui_settings.usb_mode : 0u];
+    }
+    if (row == SETTINGS_LANG_ROW) {
+        return language_labels[ui_settings.language < SETTINGS_LANG_COUNT ? ui_settings.language : 0u];
+    }
     if (row == SETTINGS_BOOT_EXPORT_ROW) {
         return "EXPORT";
     }
@@ -7246,9 +7261,9 @@ static void draw_settings_menu(void) {
         uint8_t line = (uint8_t)(row / SETTINGS_GRID_COLUMNS);
         draw_settings_tile(row,
                            (uint16_t)(8u + col * 105u),
-                           (uint16_t)(72u + line * 66u),
+                           (uint16_t)(46u + line * 58u),
                            98,
-                           56);
+                           52);
     }
 }
 
@@ -9530,6 +9545,12 @@ static void settings_adjust_current(int8_t dir) {
         cycle_u8(&ui_settings.sleep_enabled, SETTINGS_SLEEP_COUNT, dir);
         ui.sleep_ms = 0;
         ui.sleep_due = 0;
+    } else if (ui.settings_row == SETTINGS_LANG_ROW) {
+        cycle_u8(&ui_settings.language, SETTINGS_LANG_COUNT, dir);
+        i18n_set_language(ui_settings.language);
+    } else if (ui.settings_row == SETTINGS_USB_ROW) {
+        cycle_u8(&ui_settings.usb_mode, SETTINGS_USB_COUNT, dir);
+        usb_mode_apply_ms = USB_MODE_APPLY_DELAY_MS;
     } else {
         (void)dir;
         changed = 0;
@@ -10622,6 +10643,15 @@ void ui_tick(uint32_t elapsed_ms) {
         }
     }
 
+    if (usb_mode_apply_ms) {
+        if (elapsed_ms >= usb_mode_apply_ms) {
+            usb_mode_apply_ms = 0;
+            usb_msc_apply_mode(ui_settings.usb_mode);
+        } else {
+            usb_mode_apply_ms = (uint16_t)(usb_mode_apply_ms - elapsed_ms);
+        }
+    }
+
     if (ui.boot_export_overlay_ms) {
         if (elapsed_ms >= ui.boot_export_overlay_ms) {
             ui.boot_export_overlay_ms = 0;
@@ -10763,4 +10793,147 @@ void ui_tick(uint32_t elapsed_ms) {
     } else {
         ui.idle_ms = (uint16_t)next;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Remote (USB COM port) access to UI state. See remote.c.
+// ---------------------------------------------------------------------------
+
+_Static_assert(SCOPE_VISIBLE_SAMPLE_COUNT <= UI_REMOTE_SCOPE_MAX_POINTS,
+               "remote scope snapshot buffer too small");
+
+void ui_remote_keepalive(void) {
+    ui.sleep_ms = 0;
+    ui.sleep_due = 0;
+}
+
+void ui_remote_get_state(ui_remote_state_t *out) {
+    out->mode = (uint8_t)ui.mode;
+    out->overlay = (uint8_t)ui.overlay;
+    out->dmm_mode = ui.dmm_mode;
+    out->scope_display = scope_safe_display();
+}
+
+uint8_t ui_remote_set_dmm_mode(uint8_t mode) {
+    // Only the modes this meter really has (AUTO, DCV, ACV, RES, DIODE, CAP, LIVE).
+    if (mode > DMM_MODE_LIVE || ui.mode != UI_MODE_DMM || ui.overlay != UI_OVERLAY_NONE) {
+        return 0;
+    }
+    ui.dmm_mode = dmm_sanitize_mode(mode);
+    dmm_apply_selected_mode();
+    ui_render_dmm_reading();
+    return 1;
+}
+
+void ui_remote_scope_snapshot(ui_remote_scope_t *out) {
+    uint16_t count = scope_visible_sample_count();
+    uint16_t start = scope_capture_window_start();
+
+    if (count > UI_REMOTE_SCOPE_MAX_POINTS) {
+        count = UI_REMOTE_SCOPE_MAX_POINTS;
+    }
+    out->display = scope_safe_display();
+    out->enabled[0] = scope_ch_enabled[0];
+    out->enabled[1] = scope_ch_enabled[1];
+    out->dc[0] = scope_coupling_dc[0];
+    out->dc[1] = scope_coupling_dc[1];
+    out->vdiv_mv[0] = scope_vdiv_mv_for_channel(0);
+    out->vdiv_mv[1] = scope_vdiv_mv_for_channel(1);
+    // Report the time per point so that count * period equals the span the
+    // screen label shows (the fast timebases stretch fewer samples over it).
+    // (float: a 64-bit integer divide would pull in a libgcc helper we do not link.)
+    out->sample_period_ns = count ? (uint32_t)((float)scope_timebase_unit_ns_value() *
+                                                   (float)(SCOPE_X_DIVS * 10u) / (float)count + 0.5f)
+                                  : scope_sample_period_ns();
+    out->frame_id = scope_frame_id;
+    out->count = 0;
+    // Only the normal triggered Y-T capture is exposed; roll modes keep their
+    // data elsewhere and are not supported yet.
+    out->valid = (ui.mode == UI_MODE_SCOPE && scope_frame_valid &&
+                  ui.scope_display == SCOPE_DISPLAY_YT && !scope_slow_roll_active()) ? 1u : 0u;
+    if (!out->valid) {
+        return;
+    }
+    for (uint16_t i = 0; i < count; ++i) {
+        uint16_t idx = (uint16_t)((start + i) * 2u);
+        out->samples[0][i] = scope_samples[idx];
+        out->samples[1][i] = scope_samples[idx + 1u];
+    }
+    out->count = count;
+}
+
+void ui_remote_scope_cfg_get(ui_remote_cfg_t *out) {
+    int16_t *v = out->v;
+
+    v[0] = scope_safe_timebase();
+    v[1] = ui.scope_trigger_mode;
+    v[2] = ui.scope_trigger_source;
+    v[3] = ui.scope_trigger_edge;
+    v[4] = ui.scope_trigger_level;
+    v[5] = scope_h_pos;
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        v[6 + ch * 5] = scope_ch_enabled[ch];
+        v[7 + ch * 5] = scope_probe_x10[ch];
+        v[8 + ch * 5] = scope_vdiv_ch[ch];
+        v[9 + ch * 5] = scope_coupling_dc[ch];
+        v[10 + ch * 5] = scope_ch_pos[ch];
+    }
+    out->running = ui.running ? 1u : 0u;
+    out->timebase_count = SCOPE_TIMEBASE_COUNT;
+    out->vdiv_count = SCOPE_VDIV_COUNT;
+}
+
+uint8_t ui_remote_scope_cfg_set(const int16_t v[UI_REMOTE_CFG_FIELDS]) {
+    if (ui.mode != UI_MODE_SCOPE || ui.overlay != UI_OVERLAY_NONE) {
+        return 1;
+    }
+    if (v[0] < 0 || v[0] >= SCOPE_TIMEBASE_COUNT || v[1] < 0 || v[1] >= SCOPE_TRIGGER_COUNT ||
+        v[2] < 1 || v[2] > 2 || v[3] < 0 || v[3] > 1 || v[4] < 12 || v[4] > 243 ||
+        v[5] < -SCOPE_H_POS_LIMIT || v[5] > SCOPE_H_POS_LIMIT) {
+        return 2;
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        const int16_t *c = &v[6 + ch * 5];
+
+        if (c[0] < 0 || c[0] > 1 || c[1] < 0 || c[1] > 1 || c[2] < 0 || c[2] >= SCOPE_VDIV_COUNT ||
+            c[3] < 0 || c[3] > 1) {
+            return 2;
+        }
+    }
+
+    scope_auto_time_active = 0;
+    scope_auto_time_mask = 0;
+    scope_auto_time_steps_left = 0;
+    scope_auto_channel_mask = 0;
+    scope_auto_channel_steps_left = 0;
+    scope_auto_channel_second_pass = 0;
+    ui.scope_timebase = (uint8_t)v[0];
+    ui.scope_trigger_mode = (uint8_t)v[1];
+    ui.scope_trigger_source = (uint8_t)v[2];
+    ui.scope_trigger_edge = (uint8_t)v[3];
+    ui.scope_trigger_level = (uint8_t)v[4];
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        const int16_t *c = &v[6 + ch * 5];
+
+        scope_ch_enabled[ch] = (uint8_t)c[0];
+        scope_probe_x10[ch] = (uint8_t)c[1];
+        scope_vdiv_ch[ch] = (uint8_t)c[2];
+        scope_coupling_dc[ch] = (uint8_t)c[3];
+    }
+    scope_ch_enabled[scope_trigger_source_index()] = 1u; // the trigger source must be visible
+    ui.scope_vdiv = scope_safe_vdiv();
+    scope_h_pos = (int8_t)v[5];
+    scope_h_value_pos = scope_h_pos;
+    scope_h_value_timebase = scope_safe_timebase();
+    scope_cursor_time_sync_screen();
+    scope_cursor_level_sync_screen();
+    scope_trigger_locked = 0;
+    scope_roll_trigger_reset();
+    scope_apply_settings();
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        scope_ch_pos[ch] = scope_clamp_channel_pos(ch, v[10 + ch * 5]);
+    }
+    scope_trace_invalidate();
+    scope_hw_arm();
+    return 0;
 }

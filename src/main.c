@@ -3,6 +3,8 @@
 #include "dmm.h"
 #include "display.h"
 #include "fw_update.h"
+#include "i18n.h"
+#include "remote.h"
 #include "settings.h"
 #include "siggen.h"
 #include "ui.h"
@@ -181,6 +183,8 @@ int main(void) {
     board_buzzer_init();
 
     lcd_init();
+    i18n_set_language(settings_language());
+    usb_msc_set_mode(settings_usb_mode());
     usb_msc_init();
     ui_init();
     lcd_display_on();
@@ -196,6 +200,7 @@ int main(void) {
             ui_dmm_measurement_updated();
         }
         uint32_t events = input_pressed_events();
+        events |= remote_take_keys(); // keys pressed from the host over the USB COM port
         if (events && !input_settle_ms) {
             if (events & KEY_POWER) {
                 shutdown_now(1);
@@ -221,6 +226,7 @@ int main(void) {
         uint32_t idle_start = load_counter_read();
         for (uint8_t i = 0; i < 20u; ++i) {
             usb_msc_poll();
+            remote_poll();
             delay_ms(1);
             dmm_beep_service(1);
         }

@@ -88,6 +88,8 @@ static void settings_defaults(settings_state_t *settings) {
     settings->scope_afterglow = 0;
     settings->scope_active_ch = 1;
     settings->scope_measure_param = 0;
+    settings->usb_mode = 0;
+    settings->language = 0;
     settings->scope_measure_visible = 1;
     settings->scope_h_value_pos = 0;
     settings->scope_h_value_timebase = SETTINGS_SCOPE_TIMEBASE_DEFAULT;
@@ -143,6 +145,8 @@ static void settings_copy(settings_state_t *dst, const settings_state_t *src) {
     dst->scope_afterglow = src->scope_afterglow;
     dst->scope_active_ch = src->scope_active_ch;
     dst->scope_measure_param = src->scope_measure_param;
+    dst->usb_mode = src->usb_mode;
+    dst->language = src->language;
     dst->scope_measure_visible = src->scope_measure_visible;
     dst->scope_h_value_pos = src->scope_h_value_pos;
     dst->scope_h_value_timebase = src->scope_h_value_timebase;
@@ -201,6 +205,8 @@ static uint8_t settings_equal(const settings_state_t *a, const settings_state_t 
         a->scope_afterglow != b->scope_afterglow ||
         a->scope_active_ch != b->scope_active_ch ||
         a->scope_measure_param != b->scope_measure_param ||
+        a->usb_mode != b->usb_mode ||
+        a->language != b->language ||
         a->scope_measure_visible != b->scope_measure_visible ||
         a->scope_h_value_pos != b->scope_h_value_pos ||
         a->scope_h_value_timebase != b->scope_h_value_timebase ||
@@ -289,6 +295,12 @@ static void settings_clamp(settings_state_t *settings) {
     settings->scope_afterglow = settings->scope_afterglow ? 1u : 0u;
     if (settings->scope_active_ch < 1u || settings->scope_active_ch > 2u) {
         settings->scope_active_ch = 1;
+    }
+    if (settings->usb_mode >= SETTINGS_USB_COUNT) {
+        settings->usb_mode = 0;
+    }
+    if (settings->language >= SETTINGS_LANG_COUNT) {
+        settings->language = 0;
     }
     if (settings->scope_measure_param >= SETTINGS_SCOPE_MEASURE_COUNT) {
         settings->scope_measure_param = 0;
@@ -540,6 +552,8 @@ static uint8_t settings_state_record_valid(uint32_t record, settings_state_t *se
     } else if (type == SETTINGS_STATE_SCOPE_TRIGGER) {
         settings->scope_trigger_level = (uint8_t)(payload & 0xFFu);
         settings->scope_measure_param = (uint8_t)((payload >> 8) & 0x07u);
+        settings->usb_mode = (uint8_t)((payload >> 11) & 0x03u); // older records: 0 = DISK+COM
+        settings->language = (uint8_t)((payload >> 13) & 0x01u); // older records: 0 = EN
     } else if (type == SETTINGS_STATE_SCOPE_CH0 || type == SETTINGS_STATE_SCOPE_CH1) {
         ch = type == SETTINGS_STATE_SCOPE_CH1 ? 1u : 0u;
         settings->scope_ch_enabled[ch] = (uint8_t)(payload & 0x01u);
@@ -628,7 +642,9 @@ static void settings_write_state_records(uint32_t *addr, const settings_state_t 
     *addr += 4u;
 
     payload = (uint16_t)((settings->scope_trigger_level & 0xFFu) |
-                         ((settings->scope_measure_param & 0x07u) << 8));
+                         ((settings->scope_measure_param & 0x07u) << 8) |
+                         ((settings->usb_mode & 0x03u) << 11) |
+                         ((settings->language & 0x01u) << 13));
     flash_program_word(*addr, settings_state_record(SETTINGS_STATE_SCOPE_TRIGGER, payload));
     *addr += 4u;
 
@@ -787,6 +803,16 @@ static void settings_ensure_loaded(void) {
     if (!settings_loaded) {
         (void)settings_load(0);
     }
+}
+
+uint8_t settings_usb_mode(void) {
+    settings_ensure_loaded();
+    return settings_cached.usb_mode;
+}
+
+uint8_t settings_language(void) {
+    settings_ensure_loaded();
+    return settings_cached.language;
 }
 
 static volatile uint32_t *flash_sts_reg(uint32_t addr) {
