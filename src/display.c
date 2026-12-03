@@ -3,6 +3,7 @@
 #include "board.h"
 #include "font.h"
 #include "hw.h"
+#include "i18n.h"
 
 #include <stdint.h>
 
@@ -539,14 +540,16 @@ void lcd_render(lcd_render_fn_t render, void *ctx) {
 
 uint16_t lcd_text_width(const char *text, uint8_t scale) {
     uint16_t width = 0;
-    while (*text++) {
+    text = i18n_tr(text);
+    while (*text) {
+        (void)font_utf8_next(&text);
         width = (uint16_t)(width + 6u * scale);
     }
     return width;
 }
 
-static void lcd_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale) {
-    const uint8_t *glyph = font5x7_get(c);
+static void lcd_char(uint16_t x, uint16_t y, uint16_t cp, uint16_t fg, uint16_t bg, uint8_t scale) {
+    const uint8_t *glyph = font_glyph(cp);
     lcd_rect(x, y, (uint16_t)(6u * scale), (uint16_t)(8u * scale), bg);
     for (uint8_t row = 0; row < 7; ++row) {
         for (uint8_t col = 0; col < 5; ++col) {
@@ -557,8 +560,8 @@ static void lcd_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, u
     }
 }
 
-static void lcd_char_transparent(uint16_t x, uint16_t y, char c, uint16_t fg, uint8_t scale) {
-    const uint8_t *glyph = font5x7_get(c);
+static void lcd_char_transparent(uint16_t x, uint16_t y, uint16_t cp, uint16_t fg, uint8_t scale) {
+    const uint8_t *glyph = font_glyph(cp);
     for (uint8_t row = 0; row < 7; ++row) {
         for (uint8_t col = 0; col < 5; ++col) {
             if (glyph[col] & (1u << row)) {
@@ -569,21 +572,30 @@ static void lcd_char_transparent(uint16_t x, uint16_t y, char c, uint16_t fg, ui
 }
 
 void lcd_text(uint16_t x, uint16_t y, const char *text, uint16_t fg, uint16_t bg, uint8_t scale) {
+    text = i18n_tr(text);
     while (*text) {
-        lcd_char(x, y, *text++, fg, bg, scale);
+        lcd_char(x, y, font_utf8_next(&text), fg, bg, scale);
         x = (uint16_t)(x + 6u * scale);
     }
 }
 
 void lcd_text_transparent(uint16_t x, uint16_t y, const char *text, uint16_t fg, uint8_t scale) {
+    text = i18n_tr(text);
     while (*text) {
-        lcd_char_transparent(x, y, *text++, fg, scale);
+        lcd_char_transparent(x, y, font_utf8_next(&text), fg, scale);
         x = (uint16_t)(x + 6u * scale);
     }
 }
 
 void lcd_text_center(uint16_t x, uint16_t y, uint16_t w, const char *text, uint16_t fg, uint16_t bg, uint8_t scale) {
     uint16_t tw = lcd_text_width(text, scale);
+    if (i18n_language() != I18N_EN) {
+        // Українські тексти довші за англійські: зменшити масштаб, щоб вони влізли.
+        while (scale > 1u && (uint16_t)(tw + 4u) > w) {
+            --scale;
+            tw = lcd_text_width(text, scale);
+        }
+    }
     uint16_t tx = tw >= w ? x : (uint16_t)(x + (w - tw) / 2u);
     lcd_text(tx, y, text, fg, bg, scale);
 }

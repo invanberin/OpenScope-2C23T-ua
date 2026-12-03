@@ -1,0 +1,192 @@
+# Переклад інтерфейсу: <англійський текст з коду><TAB><український>. Малі літери відображаються великими.
+# Одиниці й технічні скорочення (V, HZ, 100NS, VPP, DC/AC, DB) не перекладаються.
+MULTIMETER	МУЛЬТИМЕТР
+OSCILLOSCOPE	ОСЦИЛОГРАФ
+SIGNAL GENERATOR	ГЕНЕРАТОР
+SIGNAL	СИГНАЛ
+GENERATOR	ГЕНЕРАТОР
+SETTINGS	НАЛАШТУВ.
+MENU	МЕНЮ
+OSC	ОСЦ
+SIG	ГЕН
+DMM	МЕТР
+SCOPE	ОСЦ
+GEN	ГЕН
+MAT	МАТ
+BOD	БОД
+BEEP	ЗВУК
+DISPLAY	ЕКРАН
+START	СТАРТ
+STOP	СТОП
+SLEEP	СОН
+LANGUAGE	МОВА
+BOOTLOADER	ЗАВАНТАЖУВАЧ
+INFO	ІНФО
+EXPORT	ЕКСПОРТ
+OFF	ВИМК
+ON	УВІМ
+LOW	НИЗЬК
+MEDIUM	СЕРЕД
+HIGH	ВИСОК
+MAX	МАКС
+DIM	ТУСКЛО
+BRIGHT	ЯСКРАВО
+10 MIN	10 ХВ
+20 MIN	20 ХВ
+30 MIN	30 ХВ
+AUTO DETECT	АВТОВИБІР
+DC VOLTAGE	НАПРУГА DC
+AC VOLTAGE	НАПРУГА AC
+RESISTANCE	ОПІР
+DIODE	ДІОД
+CAPACITANCE	ЄМНІСТЬ
+LIVE WIRE	ФАЗА
+CONTINUITY	ПРОЗВОН
+TEMPERATURE	ТЕМПЕРАТУРА
+AC HIGH CURR	AC СТРУМ ВИС
+DC HIGH CURR	DC СТРУМ ВИС
+AC LOW CURR	AC СТРУМ НИЗ
+DC LOW CURR	DC СТРУМ НИЗ
+AUTO	АВТО
+RES	ОПІР
+CAP	ЄМН
+LIVE	ФАЗА
+CONT	ПРОЗ
+TEMP	ТЕМП
+DIODE CAP	ДІОД ЄМН
+LIVE TEMP	ФАЗА ТЕМП
+CUR OFF	КУР ВИМ
+T CUR	T КУР
+Y CUR	Y КУР
+B CUR	B КУР
+F CUR	F КУР
+DB CUR	DB КУР
+PH CUR	ФАЗ КУР
+NORM	НОРМ
+SNGL	ОДИН
+FREQ	ЧАСТ
+VIEW	ВИД
+PROBE	ЩУП
+V/DIV	В/ДІЛ
+VDIV	В/ДІЛ
+COUP	ВХІД
+ZERO	НУЛЬ
+POS	ПОЗ
+TIME	ЧАС
+TRIG	ТРИГ
+CUR	КУР
+SRC	ДЖЕР
+LEVEL	РІВЕНЬ
+MODE	РЕЖИМ
+EDGE	ФРОНТ
+MEAS	ВИМІР
+RISE	ЗРОСТ
+FALL	СПАД
+RUN	ПУСК
+HOLD	ТРИМ
+RUNNING	ТРИВАЄ
+RE-SWEEP	ПОВТОР
+SINE	СИНУС
+RECT	ПРЯМ
+SAW	ПИЛА
+HALF	ПІВ
+FULL	ПОВН
+P STEP	СХІД+
+R STEP	СХІД-
+EXP UP	ЕКСП+
+EXP DN	ЕКСП-
+PSTEP	СХ+
+RSTEP	СХ-
+MULTI AUD	МУЛЬТИТОН
+MULTI	МУЛЬТ
+SINK PLS	СІНК ІМП
+SINK	СІНК
+LORENTZ	ЛОРЕНЦ
+LOR	ЛОР
+TRIANGLE	ТРИКУТНА
+TRI	ТРИК
+SQUARE	ПРЯМОКУТНА
+NOISE	ШУМ
+ARBITRARY	ДОВІЛЬНА
+ARBT	ДОВ
+WAVE	ФОРМА
+DUTY	СКВАЖ
+AMP	АМПЛ
+PARAM	ПАРАМ
+VALUE	ЗНАЧ
+MAG	АМПЛ
+PHASE	ФАЗА
+BODE DONE	БОДЕ ГОТОВО
+DELTA	ДЕЛЬТА
+CURSOR	КУРСОР
+MOVE	ПЕРЕМ
+Y POS	Y ПОЗ
+X POS	X ПОЗ
+RESET	СКИД
+CAL	КАЛ
+XY MODE	РЕЖИМ XY
+BODE PLOT	ГРАФІК БОДЕ
+RECTANGLE	ПРЯМОКУТ
+NORMAL	НОРМА
+AVERAGING	УСЕРЕДНЕННЯ
+MAX HOLD	МАКС УТРИМ
+LINEAR	ЛІНІЙНА
+LOG	ЛОГ
+NONE	НЕМА
+ALL	УСІ
+NO FILE	НЕМАЄ
+MATH / BODE MENU	МАТЕМАТИКА / БОДЕ
+PLOT MODE:	ГРАФІК:
+FFT WINDOW:	FFT ВІКНО:
+FFT DISPLAY:	FFT ЕКРАН:
+MATH MODE:	МАТЕМАТИКА:
+MATH OP:	МАТ. ОПЕРАЦІЯ:
+HIDE TRACES:	СХОВАТИ:
+START FREQ:	ПОЧ. ЧАСТОТА:
+STOP FREQ:	КІН. ЧАСТОТА:
+STEPS:	КРОКИ:
+SWEEP:	РОЗГОРТКА:
+SWEEP MODE:	РЕЖИМ СВІП:
+SWEEP TIME:	ЧАС СВІП:
+FM MODE:	ЧМ РЕЖИМ:
+FM WAVE:	ЧМ ФОРМА:
+FM FREQ:	ЧМ ЧАСТОТА:
+SWEEP AND MODULATION	РОЗГОРТКА ТА МОДУЛЯЦІЯ
+WAIT	ЧЕКАЙ
+V/OHM	V/OHM
+TEST	ТЕСТ
+SENSE	СЕНС
+CURRENT	СТРУМ
+RANGE	ДІАП
+REL	ВІДН
+AUTO MODE	АВТО РЕЖИМ
+MANUAL MODE	РУЧНИЙ РЕЖИМ
+DANGER V	НЕБЕЗП
+HIGH V	ВИСОКА V
+USE HI JACK	ГНІЗДО HI
+USE LO JACK	ГНІЗДО LO
+BASELINE CAL	КАЛІБРУВАННЯ
+REMOVE PROBE  WAIT	ЗНІМІТЬ ЩУП  ЧЕКАЙТЕ
+SCREENSHOT	СКРІНШОТ
+SAVING TO USB	ЗБЕРЕЖЕННЯ НА USB
+SAVED TO USB	ЗБЕРЕЖЕНО НА USB
+SAVE ERROR	ПОМИЛКА ЗБЕРЕЖЕННЯ
+FIRMWARE UPDATE	ОНОВЛЕННЯ ПЗ
+RECEIVING	ПРИЙОМ
+READY TO FLASH	ГОТОВО ДО ПРОШИВКИ
+FLASHING	ПРОШИВАННЯ
+NOT A FIRMWARE FILE	ЦЕ НЕ ПРОШИВКА
+FILE TOO LARGE	ФАЙЛ ЗАВЕЛИКИЙ
+UPDATE ERROR	ПОМИЛКА ОНОВЛЕННЯ
+BOOTLOADER EXPORT	ЕКСПОРТ ЗАВАНТАЖУВАЧА
+EJECT USB DRIVE FIRST	СПОЧАТКУ ВИТЯГНІТЬ ДИСК
+REPLACES EXISTING BACKUP	ЗАМІНЮЄ ІСНУЮЧУ КОПІЮ
+PLAY: EXPORT   MENU: CANCEL	PLAY: ЕКСПОРТ   МЕНЮ: СКАСУВАТИ
+READING AND VERIFYING	ЧИТАННЯ І ПЕРЕВІРКА
+SAVED AND VERIFIED	ЗБЕРЕЖЕНО І ПЕРЕВІРЕНО
+STORAGE BUSY - RETRY	СХОВИЩЕ ЗАЙНЯТЕ - ПОВТОРІТЬ
+BOOTLOADER READ PROTECTED	ЧИТАННЯ ЗАВАНТАЖУВАЧА ЗАБОРОНЕНО
+INVALID BOOTLOADER VECTORS	НЕКОРЕКТНІ ВЕКТОРИ ЗАВАНТАЖУВАЧА
+STORAGE WRITE ERROR	ПОМИЛКА ЗАПИСУ В СХОВИЩЕ
+NOT ENOUGH FREE SPACE	НЕДОСТАТНЬО МІСЦЯ
+BACKUP VERIFY ERROR	ПОМИЛКА ПЕРЕВІРКИ КОПІЇ
