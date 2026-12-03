@@ -38,7 +38,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1-u13"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u14"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -11261,4 +11261,20 @@ uint8_t ui_remote_gen_set(const ui_remote_gen_t *in) {
 
 uint32_t ui_remote_timebase_ns_per_div(void) {
     return scope_timebase_unit_ns_value() * 10u;
+}
+
+// --- u14: версія і налаштування для автотесту --------------------------------------------
+
+const char *ui_remote_version(void) {
+    return FIRMWARE_VERSION_TEXT;
+}
+
+void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]) {
+    out[0] = ui_settings.beep_level;
+    out[1] = ui_settings.brightness_level;
+    out[2] = ui_settings.startup_screen;
+    out[3] = ui_settings.sleep_enabled;
+    out[4] = ui_settings.usb_mode;
+    out[5] = ui_settings.language;
+    out[6] = ui_settings.scope_avg;
 }

@@ -70,6 +70,10 @@ void ui_remote_scope_snapshot(ui_remote_scope_t *o) {
 }
 
 
+// --- u14 mocks ---
+const char *ui_remote_version(void) { return "v2026.10.1-u14"; }
+void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]) { for (int i = 0; i < UI_REMOTE_SETTINGS_FIELDS; ++i) out[i] = (uint8_t)(i % 3); }
+
 // --- u12 mocks ---
 #include "../src/debuglog.h"
 static uint16_t log_left = 20;
@@ -299,6 +303,10 @@ int main(void) {
     CHECK(out_is("-113,\"Undefined header\"\n"), "scpi bogus: %.*s", (int)out_len, out_buf);
     run(":DMM:READ?\n:DMM:UNIT?\n");
     CHECK(out_is("4.985\nV\n"), "scpi dmm: %.*s", (int)out_len, out_buf);
+
+    // u14
+    run("VER?\nSETTINGS?\n");
+    CHECK(out_is("VER,v2026.10.1-u14\nSETTINGS,0,1,2,0,1,2,0\n"), "ver/settings: %.*s", (int)out_len, out_buf);
 
     // u12: журнал
     run("LOG?\n");

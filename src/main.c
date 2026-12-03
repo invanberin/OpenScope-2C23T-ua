@@ -199,6 +199,8 @@ int main(void) {
     uint32_t loop_last_ms = board_millis();
     uint32_t tick_pending_ms = 0;
     uint16_t usb_seen[USB_CDC_DIAG_COUNT] = {0};
+    uint32_t long_logged_ms = 0;   // журнал: коли востаннє писали «довгий прохід»
+    uint16_t long_skipped = 0;     // скільки довгих проходів не записано з того часу
 
     dlog(DLOG_BOOT, 0);
 
@@ -212,8 +214,16 @@ int main(void) {
             loop_ms = 500u; // після довгих блокувальних операцій (оновлення прошивки тощо)
         }
         tick_pending_ms += loop_ms;
-        if (loop_ms > 60u) {
-            dlog(DLOG_LOOP_LONG, loop_ms);
+        // u14 (Ж1): в осцилографі кожен прохід ~80 мс (захоплення + малювання) - це норма. Пишемо
+        // лише проходи понад 150 мс і не частіше раза на секунду; решту рахуємо в старших бітах.
+        if (loop_ms > 150u) {
+            if ((uint32_t)(loop_now_ms - long_logged_ms) >= 1000u) {
+                dlog(DLOG_LOOP_LONG, (loop_ms > 4095u ? 4095u : loop_ms) | ((uint32_t)long_skipped << 12));
+                long_logged_ms = loop_now_ms;
+                long_skipped = 0;
+            } else if (long_skipped < 4095u) {
+                ++long_skipped;
+            }
         }
         {
             uint16_t usb_now[USB_CDC_DIAG_COUNT];

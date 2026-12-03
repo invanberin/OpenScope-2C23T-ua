@@ -499,6 +499,30 @@ static void cmd_gen_set(const char *arg) {
     gen_reply_result(ui_remote_gen_set(&g));
 }
 
+// --- u14: версія і налаштування ---------------------------------------------
+
+static void cmd_ver(void) {
+    char line[48];
+    char *p = put_str(line, "VER,");
+
+    p = put_str(p, ui_remote_version());
+    send_line(line, p);
+}
+
+// SETTINGS? -> SETTINGS,<звук>,<екран>,<старт>,<сон>,<USB>,<мова>,<усереднення> (номери значень)
+static void cmd_settings(void) {
+    uint8_t v[UI_REMOTE_SETTINGS_FIELDS];
+    char line[64];
+    char *p = put_str(line, "SETTINGS");
+
+    ui_remote_settings(v);
+    for (uint8_t i = 0; i < UI_REMOTE_SETTINGS_FIELDS; ++i) {
+        p = put_str(p, ",");
+        p = put_u32(p, v[i]);
+    }
+    send_line(line, p);
+}
+
 // --- u12: журнал подій приладу ----------------------------------------------
 // LOG? -> BIN,LOG,<байтів>,<записів>,<зараз мс>,<загублено>,<місткість> \n + записи + \n.
 // Запис - 8 байтів little-endian: мс (u32), тип << 24 | дані (u32). Записи після читання зникають.
@@ -1042,6 +1066,10 @@ static void execute(char *cmd) {
         cmd_diag();
     } else if (equals(cmd, "SCOPE:ALL?")) {
         cmd_scope_all();
+    } else if (equals(cmd, "VER?")) {
+        cmd_ver();
+    } else if (equals(cmd, "SETTINGS?")) {
+        cmd_settings();
     } else if (equals(cmd, "LOG?")) {
         cmd_log();
     } else if (equals(cmd, "GEN?")) {

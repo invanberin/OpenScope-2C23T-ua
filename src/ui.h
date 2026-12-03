@@ -96,3 +96,9 @@ void ui_remote_gen_get(ui_remote_gen_t *out);
 uint8_t ui_remote_gen_set(const ui_remote_gen_t *in);
 uint8_t ui_remote_gen_wave_valid(uint8_t wave);
 const char *ui_remote_gen_wave_name(uint8_t wave);
+
+// --- u14 ---
+const char *ui_remote_version(void);
+// Налаштування з меню НАЛАШТУВ.: звук, екран, старт, сон, USB, мова, усереднення (номери значень).
+#define UI_REMOTE_SETTINGS_FIELDS 7
+void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]);
