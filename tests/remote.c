@@ -70,6 +70,23 @@ void ui_remote_scope_snapshot(ui_remote_scope_t *o) {
 }
 
 
+// --- u15 mocks ---
+static uint16_t cal_bias[2][9], cal_rate[2][9];
+static int cal_zero_started;
+void ui_remote_cal_get(uint16_t b[2][9], uint16_t r[2][9]) {
+    for (int c = 0; c < 2; ++c) for (int i = 0; i < 9; ++i) { b[c][i] = (uint16_t)(1800 + c * 100 + i); r[c][i] = 505; }
+}
+uint8_t ui_remote_cal_set(const uint16_t b[2][9], const uint16_t r[2][9]) {
+    for (int c = 0; c < 2; ++c) for (int i = 0; i < 9; ++i) if (b[c][i] > 4095 || !r[c][i] || r[c][i] > 4095) return 2;
+    memcpy(cal_bias, b, sizeof(cal_bias)); memcpy(cal_rate, r, sizeof(cal_rate));
+    return 0;
+}
+uint8_t ui_remote_cal_zero_start(void) { return cal_zero_started++ ? 3 : 0; }
+void ui_remote_cal_zero_status(ui_remote_cal_status_t *o) {
+    memset(o, 0, sizeof(*o)); o->state = 1; o->range = 4; o->error_mask = 2;
+    o->before_x10[0][0] = 34; o->before_x10[1][8] = -75; o->after_x10[0][0] = -2; o->after_x10[1][8] = 3;
+}
+
 // --- u14 mocks ---
 const char *ui_remote_version(void) { return "v2026.10.1-u14"; }
 void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]) { for (int i = 0; i < UI_REMOTE_SETTINGS_FIELDS; ++i) out[i] = (uint8_t)(i % 3); }
@@ -177,7 +194,7 @@ int main(void) {
     CHECK(out_len == 0, "partial line must not answer");
     run("?\n");
     CHECK(out_is("DMM,1,4.985,V,1\n"), "split command");
-    char longline[200];
+    char longline[300]; // довший за буфер команди (256)
     memset(longline, 'A', sizeof(longline) - 2);
     longline[sizeof(longline) - 2] = '\n';
     longline[sizeof(longline) - 1] = 0;
@@ -303,6 +320,27 @@ int main(void) {
     CHECK(out_is("-113,\"Undefined header\"\n"), "scpi bogus: %.*s", (int)out_len, out_buf);
     run(":DMM:READ?\n:DMM:UNIT?\n");
     CHECK(out_is("4.985\nV\n"), "scpi dmm: %.*s", (int)out_len, out_buf);
+
+    // u15: калібрування
+    run("CAL?\n");
+    CHECK(out_len > 10 && memcmp(out_buf, "CAL,1800,1801,", 14) == 0 && strstr((char *)out_buf, ",1908,505,"), "cal get: %.*s", (int)out_len, out_buf);
+    {
+        char cmd[260] = "CAL:SET ";
+        for (int i = 0; i < 36; ++i) { char n[8]; snprintf(n, sizeof n, i ? ",%d" : "%d", i < 18 ? 2000 + i : 500); strcat(cmd, n); }
+        strcat(cmd, "\n");
+        run(cmd);
+        CHECK(out_is("OK\n") && cal_bias[0][0] == 2000 && cal_bias[1][8] == 2017 && cal_rate[1][8] == 500, "cal set: %.*s", (int)out_len, out_buf);
+        cmd[8] = '9'; cmd[9] = '9'; cmd[10] = '9'; cmd[11] = '9';     // перше значення 9999 - поза межами
+        run(cmd);
+        CHECK(out_is("ERR,OUT_OF_RANGE\n"), "cal set range: %.*s", (int)out_len, out_buf);
+    }
+    run("CAL:SET 1,2,3\n");
+    CHECK(out_is("ERR,BAD_ARG\n"), "cal set short: %.*s", (int)out_len, out_buf);
+    run("CAL:ZERO\nCAL:ZERO\n");
+    CHECK(out_is("OK\nERR,BUSY\n"), "cal zero start: %.*s", (int)out_len, out_buf);
+    run("CAL:ZERO?\n");
+    CHECK(out_len > 20 && memcmp(out_buf, "CALZERO,1,4,2,34,", 17) == 0 && strstr((char *)out_buf, ",-75,-2,") && strstr((char *)out_buf, ",3\n"),
+          "cal zero status: %.*s", (int)out_len, out_buf);
 
     // u14
     run("VER?\nSETTINGS?\n");

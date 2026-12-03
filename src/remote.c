@@ -36,8 +36,8 @@ static const remote_key_t remote_keys[] = {
     {"SAVE_LONG", KEY_SAVE_LONG}, {"CH1_LONG", KEY_CH1_LONG},
 };
 
-static char cmd_buf[128];
-static uint8_t cmd_len;
+static char cmd_buf[256]; // u15: CAL:SET із 36 числами довший за 128
+static uint16_t cmd_len;
 static uint8_t cmd_overflow;
 static uint32_t pending_keys;
 static ui_remote_scope_t scope_snapshot;
@@ -497,6 +497,88 @@ static void cmd_gen_set(const char *arg) {
     g.duty_percent = (uint8_t)v[3];
     g.amp_tenths_v = (uint8_t)v[4];
     gen_reply_result(ui_remote_gen_set(&g));
+}
+
+// --- u15: калібрування нуля -------------------------------------------------
+
+// CAL? -> CAL,<зсув CH1 x9>,<зсув CH2 x9>,<крок CH1 x9>,<крок CH2 x9> (значення ЦАП 0..4095)
+static void cmd_cal_get(void) {
+    uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT];
+    uint16_t rate[2][SETTINGS_SCOPE_RANGE_COUNT];
+    char line[200];
+    char *p = put_str(line, "CAL");
+
+    ui_remote_cal_get(bias, rate);
+    for (uint8_t t = 0; t < 2u; ++t) {
+        for (uint8_t ch = 0; ch < 2u; ++ch) {
+            for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
+                p = put_str(p, ",");
+                p = put_u32(p, t ? rate[ch][r] : bias[ch][r]);
+            }
+        }
+    }
+    send_line(line, p);
+}
+
+// CAL:SET <36 чисел у тому ж порядку, що й CAL?>
+static void cmd_cal_set(const char *arg) {
+    uint32_t v[4u * SETTINGS_SCOPE_RANGE_COUNT];
+    uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT];
+    uint16_t rate[2][SETTINGS_SCOPE_RANGE_COUNT];
+    uint8_t r;
+
+    if (!parse_u32_list(arg, v, (uint8_t)(4u * SETTINGS_SCOPE_RANGE_COUNT))) {
+        reply_err("BAD_ARG");
+        return;
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t i = 0; i < SETTINGS_SCOPE_RANGE_COUNT; ++i) {
+            uint32_t b = v[ch * SETTINGS_SCOPE_RANGE_COUNT + i];
+            uint32_t k = v[(2u + ch) * SETTINGS_SCOPE_RANGE_COUNT + i];
+            bias[ch][i] = (uint16_t)(b > 65535u ? 65535u : b);
+            rate[ch][i] = (uint16_t)(k > 65535u ? 65535u : k);
+        }
+    }
+    r = ui_remote_cal_set(bias, rate);
+    if (r == 0u) {
+        reply_text("OK");
+    } else {
+        reply_err(r == 3u ? "BUSY" : "OUT_OF_RANGE");
+    }
+}
+
+static void cmd_cal_zero(void) {
+    uint8_t r = ui_remote_cal_zero_start();
+
+    if (r == 0u) {
+        reply_text("OK");
+    } else {
+        reply_err(r == 3u ? "BUSY" : "NOT_IN_SCOPE");
+    }
+}
+
+// CAL:ZERO? -> CALZERO,<стан>,<діапазон>,<канали з помилкою>,<до CH1 x9>,<до CH2 x9>,<після CH1 x9>,<після CH2 x9>
+// (середнє в 0,1 відліку від 128)
+static void cmd_cal_zero_status(void) {
+    ui_remote_cal_status_t st;
+    char line[300]; // 36 значень до 7 символів
+    char *p = put_str(line, "CALZERO,");
+
+    ui_remote_cal_zero_status(&st);
+    p = put_u32(p, st.state);
+    p = put_str(p, ",");
+    p = put_u32(p, st.range);
+    p = put_str(p, ",");
+    p = put_u32(p, st.error_mask);
+    for (uint8_t t = 0; t < 2u; ++t) {
+        for (uint8_t ch = 0; ch < 2u; ++ch) {
+            for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
+                p = put_str(p, ",");
+                p = put_i32(p, t ? st.after_x10[ch][r] : st.before_x10[ch][r]);
+            }
+        }
+    }
+    send_line(line, p);
 }
 
 // --- u14: версія і налаштування ---------------------------------------------
@@ -1066,6 +1148,14 @@ static void execute(char *cmd) {
         cmd_diag();
     } else if (equals(cmd, "SCOPE:ALL?")) {
         cmd_scope_all();
+    } else if (equals(cmd, "CAL?")) {
+        cmd_cal_get();
+    } else if (starts_with(cmd, "CAL:SET ")) {
+        cmd_cal_set(cmd + 8);
+    } else if (equals(cmd, "CAL:ZERO")) {
+        cmd_cal_zero();
+    } else if (equals(cmd, "CAL:ZERO?")) {
+        cmd_cal_zero_status();
     } else if (equals(cmd, "VER?")) {
         cmd_ver();
     } else if (equals(cmd, "SETTINGS?")) {

@@ -102,3 +102,22 @@ const char *ui_remote_version(void);
 // Налаштування з меню НАЛАШТУВ.: звук, екран, старт, сон, USB, мова, усереднення (номери значень).
 #define UI_REMOTE_SETTINGS_FIELDS 7
 void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]);
+
+// --- u15: калібрування нуля ---
+#include "settings.h"
+
+typedef struct {
+    uint8_t state;      // 0 не запускалось, 1 іде, 2 готово, 3 готово з помилками, 4 скасовано
+    uint8_t range;      // поточний діапазон (9 - усі пройдено)
+    uint8_t error_mask; // канали, де ЦАП не рухав нуль
+    int16_t before_x10[2][SETTINGS_SCOPE_RANGE_COUNT]; // середнє до, 0,1 відліку від 128
+    int16_t after_x10[2][SETTINGS_SCOPE_RANGE_COUNT];  // середнє після
+} ui_remote_cal_status_t;
+
+// 0 = запущено, 1 = не в осцилографі, 3 = уже йде
+uint8_t ui_remote_cal_zero_start(void);
+void ui_remote_cal_zero_status(ui_remote_cal_status_t *out);
+void ui_remote_cal_get(uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT], uint16_t rate[2][SETTINGS_SCOPE_RANGE_COUNT]);
+// 0 = записано, 2 = значення поза межами, 3 = іде калібрування
+uint8_t ui_remote_cal_set(const uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT],
+                          const uint16_t rate[2][SETTINGS_SCOPE_RANGE_COUNT]);

@@ -38,7 +38,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1-u14"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u15"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -326,6 +326,7 @@ static uint8_t scope_auto_zero_active;
 static uint8_t scope_auto_zero_mask;
 static uint8_t scope_auto_zero_stable_count;
 static uint8_t scope_auto_zero_steps_left;
+static uint8_t scal_active; // u15: точний автонуль усіх діапазонів (CAL:ZERO) іде
 static uint8_t scope_auto_time_active;
 static uint8_t scope_auto_time_mask;
 static uint8_t scope_auto_time_steps_left;
@@ -769,6 +770,9 @@ static int8_t scope_clamp_channel_pos(uint8_t idx, int16_t pos);
 static uint32_t scope_estimate_freq_hz_window(uint8_t idx, uint16_t start, uint16_t end, uint8_t min_raw, uint8_t max_raw);
 static void scope_auto_zero_begin(uint8_t mask);
 static void scope_auto_zero_service(void);
+static void scope_cal_service(void);
+static void scope_cal_abort(void);
+static uint16_t scal_progress_permille(void);
 static void scope_auto_setup_request(uint8_t mask);
 static uint8_t scope_auto_time_service(void);
 static void scope_auto_channel_request(uint8_t mask);
@@ -4647,7 +4651,7 @@ static uint8_t scope_average_frame(uint8_t trigger_found, uint16_t *trigger_offs
     uint32_t sig;
     uint8_t weight;
 
-    if (!n || scope_auto_zero_active || scope_slow_roll_active() ||
+    if (!n || scope_auto_zero_active || scal_active || scope_slow_roll_active() ||
         ui.scope_display != SCOPE_DISPLAY_YT || visible >= SCOPE_SAMPLE_COUNT) {
         scope_avg_count = 0;
         return 0;
@@ -4876,6 +4880,7 @@ static uint8_t scope_poll_frame(void) {
         ui.running = 0;
     }
     scope_auto_zero_service();
+    scope_cal_service();
     if (scope_auto_time_service()) {
         scope_trace_invalidate();
         return 1;
@@ -5305,6 +5310,21 @@ static void draw_scope_calibration_overlay(void) {
     uint16_t box_fg = C_BG;
     uint16_t done;
 
+    if (scal_active) {
+        // u15: точний автонуль усіх діапазонів
+        uint16_t permille = scal_progress_permille();
+
+        lcd_rect(x, y, w, h, box_bg);
+        lcd_frame(x, y, w, h, C_SCOPE);
+        lcd_rect(x, y, w, 4, C_SCOPE);
+        lcd_text_center(x, (uint16_t)(y + 13u), w, "ZERO CAL", box_fg, box_bg, 2);
+        lcd_text_center(x, (uint16_t)(y + 38u), w, "ALL RANGES", box_fg, box_bg, 2);
+        lcd_text_center(x, (uint16_t)(y + 58u), w, "REMOVE PROBE  WAIT", C_PANEL_2, box_bg, 1);
+        lcd_frame((uint16_t)(x + 18u), (uint16_t)(y + 72u), (uint16_t)(w - 36u), 5, C_GRID);
+        lcd_rect((uint16_t)(x + 19u), (uint16_t)(y + 73u), (uint16_t)(((uint32_t)(w - 38u) * permille) / 1000u), 3,
+                 C_SCOPE);
+        return;
+    }
     if (!scope_auto_zero_active) {
         return;
     }
@@ -10426,6 +10446,12 @@ void ui_handle_keys(uint32_t events) {
         return;
     }
 
+    if (scal_active) {
+        scope_cal_abort(); // будь-яка кнопка зупиняє калібрування й повертає налаштування
+        ui_render();
+        return;
+    }
+
     if ((events & KEY_AUTO_LONG) && ui.mode == UI_MODE_SCOPE) {
         scope_auto_zero_begin(scope_auto_zero_long_mask());
         ui_render();
@@ -11277,4 +11303,288 @@ void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]) {
     out[4] = ui_settings.usb_mode;
     out[5] = ui_settings.language;
     out[6] = ui_settings.scope_avg;
+}
+
+// --- u15: точний автонуль усіх діапазонів ---------------------------------------------------
+// Для кожного з 9 діапазонів (обидва канали разом): середнє за SCAL_FRAMES кадрів (точність ~0,1
+// відліку), пробний зсув ЦАП на SCAL_PROBE кроків -> скільки відліків дає один крок ЦАП, розрахунок
+// потрібного значення і до SCAL_REFINES уточнень, доки |середнє| <= 0,3 відліку. Береться найкраще
+// виміряне значення. Входи мають бути вільні. Наприкінці відновлюються налаштування каналів, а таблиця
+// ui_settings.scope_bias зберігається у flash. Будь-яка кнопка - скасувати (таблиця повертається).
+#define SCAL_FRAMES 8u
+#define SCAL_SETTLE 3u
+#define SCAL_PROBE 48
+#define SCAL_REFINES 3u
+#define SCAL_RANGES SETTINGS_SCOPE_RANGE_COUNT
+
+static uint8_t scal_range;      // поточний діапазон 0..8 (9 - кінець)
+static uint8_t scal_step;       // 0 - вимір як є, 1 - пробний зсув, 2.. - уточнення
+static uint8_t scal_settle_left;
+static uint8_t scal_frames;
+static uint8_t scal_status;     // 0 нічого, 1 іде, 2 готово, 3 готово з помилками, 4 скасовано
+static uint8_t scal_done_mask;  // канали, для яких поточний діапазон уже готовий
+static uint8_t scal_error_mask; // канали з помилкою хоч на одному діапазоні
+static int32_t scal_sum[2];
+static uint32_t scal_count;
+static float scal_mean[2];      // середнє останнього виміру, відліків від 128
+static float scal_mean0[2];
+static float scal_slope[2];     // відліків на крок ЦАП
+static uint16_t scal_bias0[2];
+static uint16_t scal_best_bias[2];
+static float scal_best_abs[2];
+static float scal_best_mean[2];
+static int16_t scal_before_x10[2][SCAL_RANGES];
+static int16_t scal_after_x10[2][SCAL_RANGES];
+static uint16_t scal_saved_bias[2][SCAL_RANGES];
+static uint8_t scal_saved_vdiv[2];
+static uint8_t scal_saved_dc[2];
+static uint8_t scal_saved_probe[2];
+static uint8_t scal_saved_en[2];
+static uint8_t scal_saved_timebase;
+static uint8_t scal_saved_trig_mode;
+static int16_t scal_saved_zero[2];
+
+static uint16_t scal_progress_permille(void) {
+    uint32_t step = scal_step > SCAL_REFINES + 2u ? SCAL_REFINES + 2u : scal_step;
+    uint32_t p = ((uint32_t)scal_range * 1000u + step * 1000u / (SCAL_REFINES + 2u)) / SCAL_RANGES;
+
+    return (uint16_t)(p > 1000u ? 1000u : p);
+}
+
+static int16_t scal_x10(float v) {
+    float r = v * 10.0f + (v >= 0.0f ? 0.5f : -0.5f);
+    if (r > 32000.0f) {
+        return 32000;
+    }
+    if (r < -32000.0f) {
+        return -32000;
+    }
+    return (int16_t)r;
+}
+
+static void scal_restore_config(void) {
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        scope_vdiv_ch[ch] = scal_saved_vdiv[ch];
+        scope_coupling_dc[ch] = scal_saved_dc[ch];
+        scope_probe_x10[ch] = scal_saved_probe[ch];
+        scope_ch_enabled[ch] = scal_saved_en[ch];
+        scope_zero_offset[ch] = scal_saved_zero[ch];
+    }
+    ui.scope_timebase = scal_saved_timebase;
+    ui.scope_trigger_mode = scal_saved_trig_mode;
+    ui.scope_vdiv = scope_safe_vdiv();
+    scope_apply_settings();
+    scope_trace_invalidate();
+    scope_hw_arm();
+}
+
+static void scal_begin_range(void) {
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        scope_vdiv_ch[ch] = scal_range;
+        scal_best_abs[ch] = 1.0e9f;
+    }
+    ui.scope_vdiv = scope_safe_vdiv();
+    scal_step = 0;
+    scal_done_mask = 0;
+    scal_frames = 0;
+    scal_sum[0] = scal_sum[1] = 0;
+    scal_count = 0;
+    scal_settle_left = SCAL_SETTLE + 2u; // після зміни діапазону - довше
+    scope_apply_settings();
+    scope_hw_arm();
+}
+
+static void scal_set_bias(uint8_t ch, int32_t bias) {
+    if (bias < 0) {
+        bias = 0;
+    } else if (bias > 4095) {
+        bias = 4095;
+    }
+    ui_settings.scope_bias[ch][scal_range] = (uint16_t)bias;
+}
+
+static void scal_finish(uint8_t status) {
+    scal_active = 0;
+    scal_status = status;
+    scal_restore_config();
+    settings_note(&ui_settings);
+    dlog(DLOG_CAL, ((uint32_t)(0x10u + status) << 16) | scal_error_mask);
+}
+
+uint8_t ui_remote_cal_zero_start(void) {
+    if (scal_active) {
+        return 3;
+    }
+    if (ui.mode != UI_MODE_SCOPE || ui.overlay != UI_OVERLAY_NONE || !scope_hw_enabled()) {
+        return 1;
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        scal_saved_vdiv[ch] = scope_vdiv_ch[ch];
+        scal_saved_dc[ch] = scope_coupling_dc[ch];
+        scal_saved_probe[ch] = scope_probe_x10[ch];
+        scal_saved_en[ch] = scope_ch_enabled[ch];
+        scal_saved_zero[ch] = scope_zero_offset[ch];
+        for (uint8_t r = 0; r < SCAL_RANGES; ++r) {
+            scal_saved_bias[ch][r] = ui_settings.scope_bias[ch][r];
+            scal_before_x10[ch][r] = 0;
+            scal_after_x10[ch][r] = 0;
+        }
+        scope_coupling_dc[ch] = 1;
+        scope_probe_x10[ch] = 0;
+        scope_ch_enabled[ch] = 1;
+        scope_zero_offset[ch] = 0;
+    }
+    scal_saved_timebase = ui.scope_timebase;
+    scal_saved_trig_mode = ui.scope_trigger_mode;
+    ui.scope_timebase = 13; // 1 мс/под: звичайне захоплення, без ROLL
+    ui.scope_trigger_mode = SCOPE_TRIGGER_AUTO;
+    ui.scope_display = SCOPE_DISPLAY_YT;
+    ui.running = 1;
+    scope_auto_zero_active = 0;
+    scope_auto_time_active = 0;
+    scope_auto_channel_mask = 0;
+    scope_clear_menus();
+    scal_error_mask = 0;
+    scal_range = 0;
+    scal_status = 1;
+    scal_active = 1;
+    dlog(DLOG_CAL, 1u << 16);
+    scal_begin_range();
+    return 0;
+}
+
+static void scope_cal_abort(void) {
+    if (!scal_active) {
+        return;
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t r = 0; r < SCAL_RANGES; ++r) {
+            ui_settings.scope_bias[ch][r] = scal_saved_bias[ch][r];
+        }
+    }
+    scal_finish(4);
+}
+
+static void scope_cal_service(void) {
+    if (!scal_active || !scope_frame_valid) {
+        return;
+    }
+    if (scal_settle_left) {
+        --scal_settle_left;
+        return;
+    }
+    for (uint16_t i = 2; i < 2046u; ++i) {
+        scal_sum[0] += scope_samples[(uint16_t)(i * 2u)];
+        scal_sum[1] += scope_samples[(uint16_t)(i * 2u + 1u)];
+    }
+    scal_count += 2044u;
+    if (++scal_frames < SCAL_FRAMES) {
+        return;
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        scal_mean[ch] = (float)scal_sum[ch] / (float)scal_count - 128.0f;
+    }
+    scal_frames = 0;
+    scal_sum[0] = scal_sum[1] = 0;
+    scal_count = 0;
+
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        uint16_t bias = ui_settings.scope_bias[ch][scal_range];
+        float m = scal_mean[ch];
+        float a = m < 0.0f ? -m : m;
+
+        if (scal_done_mask & (1u << ch)) {
+            continue;
+        }
+        if (a < scal_best_abs[ch]) {
+            scal_best_abs[ch] = a;
+            scal_best_mean[ch] = m;
+            scal_best_bias[ch] = bias;
+        }
+        if (scal_step == 0u) {
+            scal_mean0[ch] = m;
+            scal_bias0[ch] = bias;
+            scal_before_x10[ch][scal_range] = scal_x10(m);
+            scal_set_bias(ch, (int32_t)bias + (bias + SCAL_PROBE <= 4095u ? SCAL_PROBE : -SCAL_PROBE));
+        } else {
+            if (scal_step == 1u) {
+                float db = (float)((int32_t)bias - (int32_t)scal_bias0[ch]);
+                scal_slope[ch] = db != 0.0f ? (m - scal_mean0[ch]) / db : 0.0f;
+                if (scal_slope[ch] > -0.002f && scal_slope[ch] < 0.002f) {
+                    scal_error_mask |= (uint8_t)(1u << ch); // ЦАП не рухає нуль - залишаємо як було
+                    scal_set_bias(ch, scal_bias0[ch]);
+                    scal_after_x10[ch][scal_range] = scal_before_x10[ch][scal_range];
+                    scal_done_mask |= (uint8_t)(1u << ch);
+                    continue;
+                }
+            }
+            if (a <= 0.3f || scal_step >= SCAL_REFINES + 1u) {
+                scal_set_bias(ch, scal_best_bias[ch]); // найкраще з виміряних значень ЦАП
+                scal_after_x10[ch][scal_range] = scal_x10(scal_best_mean[ch]);
+                scal_done_mask |= (uint8_t)(1u << ch);
+                continue;
+            }
+            {
+                float target = (float)bias - m / scal_slope[ch];
+                scal_set_bias(ch, (int32_t)(target + (target >= 0.0f ? 0.5f : -0.5f)));
+            }
+        }
+    }
+    scope_apply_zero_offsets_only();
+    scal_settle_left = SCAL_SETTLE;
+    ++scal_step;
+    if (scal_done_mask == 0x03u) {
+        dlog(DLOG_CAL, (2u << 16) | ((uint32_t)scal_range << 8) | scal_error_mask);
+        if (++scal_range >= SCAL_RANGES) {
+            scal_finish(scal_error_mask ? 3u : 2u);
+            return;
+        }
+        scal_begin_range();
+    }
+}
+
+void ui_remote_cal_zero_status(ui_remote_cal_status_t *out) {
+    out->state = scal_active ? 1u : scal_status;
+    out->range = scal_range;
+    out->error_mask = scal_error_mask;
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t r = 0; r < SCAL_RANGES; ++r) {
+            out->before_x10[ch][r] = scal_before_x10[ch][r];
+            out->after_x10[ch][r] = scal_after_x10[ch][r];
+        }
+    }
+}
+
+void ui_remote_cal_get(uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT], uint16_t rate[2][SETTINGS_SCOPE_RANGE_COUNT]) {
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
+            bias[ch][r] = ui_settings.scope_bias[ch][r];
+            rate[ch][r] = ui_settings.scope_bias_rate[ch][r];
+        }
+    }
+}
+
+uint8_t ui_remote_cal_set(const uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT],
+                          const uint16_t rate[2][SETTINGS_SCOPE_RANGE_COUNT]) {
+    if (scal_active) {
+        return 3;
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
+            if (bias[ch][r] > 4095u || !rate[ch][r] || rate[ch][r] > 4095u) {
+                return 2;
+            }
+        }
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
+            ui_settings.scope_bias[ch][r] = bias[ch][r];
+            ui_settings.scope_bias_rate[ch][r] = rate[ch][r];
+        }
+    }
+    settings_note(&ui_settings);
+    if (ui.mode == UI_MODE_SCOPE) {
+        scope_apply_zero_offsets_only();
+    }
+    return 0;
 }
