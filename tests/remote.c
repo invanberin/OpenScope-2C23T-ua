@@ -70,6 +70,18 @@ void ui_remote_scope_snapshot(ui_remote_scope_t *o) {
 }
 
 
+// --- u12 mocks ---
+#include "../src/debuglog.h"
+static uint16_t log_left = 20;
+uint16_t dlog_count(void) { return log_left; }
+uint16_t dlog_take_dropped(void) { return 3; }
+uint16_t dlog_take(dlog_entry_t *out, uint16_t max) {
+    uint16_t n = 0;
+    while (n < max && log_left) { out[n].ms = 1000u + log_left; out[n].word = (4u << 24) | (1u << 9); ++n; --log_left; }
+    return n;
+}
+uint32_t board_millis(void) { return 123456; }
+
 // --- u10 mocks ---
 static uint8_t raw_buf[4096];
 const uint8_t *ui_remote_scope_raw(uint16_t *count, uint16_t *view_start, uint16_t *view_count, uint16_t *trig) {
@@ -282,6 +294,18 @@ int main(void) {
     CHECK(out_is("-113,\"Undefined header\"\n"), "scpi bogus: %.*s", (int)out_len, out_buf);
     run(":DMM:READ?\n:DMM:UNIT?\n");
     CHECK(out_is("4.985\nV\n"), "scpi dmm: %.*s", (int)out_len, out_buf);
+
+    // u12: журнал
+    run("LOG?\n");
+    {
+        const char *lh = "BIN,LOG,160,20,123456,3,128\n";
+        size_t h = strlen(lh);
+        CHECK(out_len == h + 160 + 1 && memcmp(out_buf, lh, h) == 0, "log header: %.*s", (int)h, out_buf);
+        CHECK(out_buf[h] == (uint8_t)(1020 & 0xFF) && out_buf[h + 7] == 4 && out_buf[h + 5] == 2, "log entry bytes");
+        CHECK(out_buf[h + 8 * 19] == (uint8_t)1001 && out_buf[out_len - 1] == '\n', "log last entry");
+    }
+    run("LOG?\n");
+    CHECK(out_is("BIN,LOG,0,0,123456,3,128\n\n"), "log empty: %.*s", (int)out_len, out_buf);
 
     // port closed: nothing is parsed or answered
     connected = 0;

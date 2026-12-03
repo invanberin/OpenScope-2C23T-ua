@@ -83,6 +83,7 @@ void board_buzzer_set_volume(uint8_t p) { (void)p; }
 uint32_t load_counter_read(void) { return 0; }
 uint32_t board_millis(void) { return 0; }
 uint32_t board_cycles(void) { return 0; }
+void dlog(uint8_t type, uint32_t data) { (void)type; (void)data; }
 uint32_t load_counter_elapsed(uint32_t a, uint32_t b) { (void)a; (void)b; return 0; }
 uint8_t dmm_has_reading(void) { return 1; }
 void dmm_hw4_set_mode_gate(uint8_t a) { (void)a; }

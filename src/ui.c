@@ -1,6 +1,7 @@
 #include "ui.h"
 
 #include "board.h"
+#include "debuglog.h"
 #include "dmm.h"
 #include "display.h"
 #include "fw_update.h"
@@ -37,7 +38,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1-u11"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u12"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -4859,6 +4860,7 @@ static uint8_t scope_poll_frame(void) {
         if (indicator != scope_avg_indicator) {
             scope_avg_indicator = indicator;
             scope_avg_indicator_dirty = 1;
+            dlog(DLOG_AVG, indicator);
         }
     }
 
@@ -8193,6 +8195,7 @@ static void gen_apply(void) {
                      ui.gen_duty_percent,
                      ui.gen_amp_tenths_v);
     gen_output_applied = gen_running ? 1u : 0u;
+    dlog(DLOG_GEN, ((uint32_t)(gen_running ? 1u : 0u) << 16) | ui.gen_wave);
     gen_deferred_apply = 0;
     gen_deferred_apply_ms = 0;
 }
@@ -9903,22 +9906,30 @@ static void ui_handle_menu_keys(uint32_t events) {
     }
 
     if (events & KEY_RIGHT) {
+        uint8_t old = ui.settings_row;
         cycle_u8(&ui.settings_row, SETTINGS_SELECTABLE_COUNT, 1);
+        dlog(DLOG_SETTINGS_NAV, (1u << 16) | ((uint32_t)old << 8) | ui.settings_row);
         ui_render();
         return;
     }
     if (events & KEY_LEFT) {
+        uint8_t old = ui.settings_row;
         cycle_u8(&ui.settings_row, SETTINGS_SELECTABLE_COUNT, -1);
+        dlog(DLOG_SETTINGS_NAV, (2u << 16) | ((uint32_t)old << 8) | ui.settings_row);
         ui_render();
         return;
     }
     if (events & KEY_UP) {
+        uint8_t old = ui.settings_row;
         settings_move_vertical(-1);
+        dlog(DLOG_SETTINGS_NAV, (3u << 16) | ((uint32_t)old << 8) | ui.settings_row);
         ui_render();
         return;
     }
     if (events & KEY_DOWN) {
+        uint8_t old = ui.settings_row;
         settings_move_vertical(1);
+        dlog(DLOG_SETTINGS_NAV, (4u << 16) | ((uint32_t)old << 8) | ui.settings_row);
         ui_render();
         return;
     }
@@ -10742,11 +10753,29 @@ void ui_set_load_sample(uint32_t active_ticks, uint32_t idle_ticks) {
 }
 
 void ui_tick(uint32_t elapsed_ms) {
+    static uint16_t logged_mode = 0xFFFFu;
+    static uint32_t logged_battery = 0xFFFFFFFFu;
     uint8_t rendered = 0;
     uint8_t battery_changed = 0;
     uint8_t fw_update_changed = 0;
     fw_update_status_t fw_status;
     uint32_t sleep_timeout_ms = settings_sleep_timeout_ms();
+
+    {
+        // журнал (u12): зміни режиму/накладки та відсотка/заряджання батареї
+        uint16_t mode_word = (uint16_t)(((uint16_t)ui.overlay << 8) | ui.mode);
+        uint32_t batt = ((uint32_t)(battery_is_charging() ? 1u : 0u) << 23) |
+                        ((uint32_t)(battery_percent() & 0x7Fu) << 16);
+
+        if (mode_word != logged_mode) {
+            logged_mode = mode_word;
+            dlog(DLOG_MODE, mode_word);
+        }
+        if (batt != logged_battery) {
+            logged_battery = batt;
+            dlog(DLOG_BATTERY, batt | battery_millivolts());
+        }
+    }
 
     if (sleep_timeout_ms) {
         uint32_t sleep_next = ui.sleep_ms + elapsed_ms;

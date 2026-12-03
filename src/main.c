@@ -1,5 +1,6 @@
 #include "board.h"
 #include "app_config.h"
+#include "debuglog.h"
 #include "dmm.h"
 #include "display.h"
 #include "fw_update.h"
@@ -7,6 +8,7 @@
 #include "remote.h"
 #include "settings.h"
 #include "siggen.h"
+#include "usb_cdc.h"
 #include "ui.h"
 #include "usb_msc.h"
 
@@ -196,6 +198,9 @@ int main(void) {
     // u11: таймери отримують реальний час проходу циклу, а не умовні 20 мс (З7).
     uint32_t loop_last_ms = board_millis();
     uint32_t tick_pending_ms = 0;
+    uint16_t usb_seen[USB_CDC_DIAG_COUNT] = {0};
+
+    dlog(DLOG_BOOT, 0);
 
     while (1) {
         uint32_t active_start = load_counter_read();
@@ -207,13 +212,35 @@ int main(void) {
             loop_ms = 500u; // після довгих блокувальних операцій (оновлення прошивки тощо)
         }
         tick_pending_ms += loop_ms;
+        if (loop_ms > 60u) {
+            dlog(DLOG_LOOP_LONG, loop_ms);
+        }
+        {
+            uint16_t usb_now[USB_CDC_DIAG_COUNT];
+
+            usb_cdc_diag(usb_now);
+            for (uint8_t i = 0; i < USB_CDC_DIAG_COUNT; ++i) {
+                if (usb_now[i] != usb_seen[i]) {
+                    dlog(DLOG_USB, ((uint32_t)i << 16) | usb_now[i]);
+                    usb_seen[i] = usb_now[i];
+                }
+            }
+        }
         board_loop_mark();
         if (dmm_poll()) {
             dmm_beep_service(0);
             ui_dmm_measurement_updated();
         }
         uint32_t events = input_pressed_events();
-        events |= remote_take_keys(); // keys pressed from the host over the USB COM port
+        uint32_t remote_events = remote_take_keys(); // keys pressed from the host over the USB COM port
+
+        if (events) {
+            dlog(DLOG_KEY_EVENT, events);
+        }
+        if (remote_events) {
+            dlog(DLOG_KEY_REMOTE, remote_events);
+        }
+        events |= remote_events;
         if (events && !input_settle_ms) {
             if (events & KEY_POWER) {
                 shutdown_now(1);

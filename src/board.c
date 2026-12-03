@@ -1,6 +1,7 @@
 #include "board.h"
 
 #include "app_config.h"
+#include "debuglog.h"
 #include "hw.h"
 
 #include <stdint.h>
@@ -607,8 +608,15 @@ static uint32_t input_debounced_keys(void) {
         RELEASE_STABLE_MS = 80,
     };
     static uint32_t stable_keys;
+    static uint32_t last_raw;
     static uint8_t change_ms[sizeof(key_pins) / sizeof(key_pins[0])];
     uint32_t raw = input_read_keys();
+    uint32_t stable_before = stable_keys;
+
+    if (raw != last_raw) {
+        dlog(DLOG_KEY_RAW, (raw & 0x3FFFFu) | ((uint32_t)(input_dt_ms > 63u ? 63u : input_dt_ms) << 18));
+        last_raw = raw;
+    }
 
     for (uint8_t i = 0; i < sizeof(key_pins) / sizeof(key_pins[0]); ++i) {
         uint32_t key = key_pins[i].key;
@@ -626,6 +634,9 @@ static uint32_t input_debounced_keys(void) {
             stable_keys = want ? (stable_keys | key) : (stable_keys & ~key);
             change_ms[i] = 0;
         }
+    }
+    if (stable_keys != stable_before) {
+        dlog(DLOG_KEY_STABLE, stable_keys);
     }
     return stable_keys;
 }

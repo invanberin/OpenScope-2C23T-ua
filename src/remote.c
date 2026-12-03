@@ -2,6 +2,7 @@
 
 #include "app_config.h"
 #include "board.h"
+#include "debuglog.h"
 #include "display.h"
 #include "dmm.h"
 #include "ui.h"
@@ -495,6 +496,48 @@ static void cmd_gen_set(const char *arg) {
     g.duty_percent = (uint8_t)v[3];
     g.amp_tenths_v = (uint8_t)v[4];
     gen_reply_result(ui_remote_gen_set(&g));
+}
+
+// --- u12: журнал подій приладу ----------------------------------------------
+// LOG? -> BIN,LOG,<байтів>,<записів>,<зараз мс>,<загублено>,<місткість> \n + записи + \n.
+// Запис - 8 байтів little-endian: мс (u32), тип << 24 | дані (u32). Записи після читання зникають.
+static void cmd_log(void) {
+    char line[96];
+    char *p;
+    uint16_t count = dlog_count();
+    uint16_t dropped = dlog_take_dropped();
+    dlog_entry_t chunk[16];
+
+    p = put_str(line, "BIN,LOG,");
+    p = put_u32(p, (uint32_t)count * 8u);
+    p = put_str(p, ",");
+    p = put_u32(p, count);
+    p = put_str(p, ",");
+    p = put_u32(p, board_millis());
+    p = put_str(p, ",");
+    p = put_u32(p, dropped);
+    p = put_str(p, ",");
+    p = put_u32(p, DLOG_CAPACITY);
+    send_line(line, p);
+    while (count) {
+        uint8_t bytes[16 * 8];
+        uint16_t n = dlog_take(chunk, count > 16u ? 16u : count);
+
+        if (!n) {
+            break;
+        }
+        for (uint16_t i = 0; i < n; ++i) {
+            for (uint8_t b = 0; b < 4u; ++b) {
+                bytes[i * 8u + b] = (uint8_t)(chunk[i].ms >> (8u * b));
+                bytes[i * 8u + 4u + b] = (uint8_t)(chunk[i].word >> (8u * b));
+            }
+        }
+        if (!usb_cdc_write(bytes, (uint16_t)(n * 8u), REMOTE_WRITE_TIMEOUT_MS)) {
+            return;
+        }
+        count = (uint16_t)(count - n);
+    }
+    send_bytes("\n", 1);
 }
 
 // --- u10: SCPI-підмножина ---------------------------------------------------
@@ -998,6 +1041,8 @@ static void execute(char *cmd) {
         cmd_diag();
     } else if (equals(cmd, "SCOPE:ALL?")) {
         cmd_scope_all();
+    } else if (equals(cmd, "LOG?")) {
+        cmd_log();
     } else if (equals(cmd, "GEN?")) {
         cmd_gen_get();
     } else if (equals(cmd, "GEN:WAVES?")) {
