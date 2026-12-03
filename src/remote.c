@@ -235,6 +235,12 @@ static void cmd_scope(void) {
         p = put_str(p, ",");
         p = put_u32(p, scope_snapshot.dc[ch]);
     }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        p = put_str(p, ",");
+        p = put_u32(p, scope_snapshot.min_raw[ch]);
+        p = put_str(p, ",");
+        p = put_u32(p, scope_snapshot.max_raw[ch]);
+    }
     send_line(line, p);
     if (scope_snapshot.valid) {
         send_bytes(scope_snapshot.samples[0], count);

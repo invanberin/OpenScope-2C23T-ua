@@ -33,6 +33,8 @@ typedef struct {
     uint32_t sample_period_ns;
     uint16_t frame_id;
     uint16_t count;           // samples per channel
+    uint8_t min_raw[2];       // the instrument's own (whole-buffer, averaged) min/max used for VPP
+    uint8_t max_raw[2];
     uint8_t samples[2][UI_REMOTE_SCOPE_MAX_POINTS]; // raw 0..255, 128 = centre
 } ui_remote_scope_t;
 

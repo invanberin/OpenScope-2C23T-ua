@@ -37,7 +37,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1-u7"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u8"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -10847,6 +10847,10 @@ void ui_remote_scope_snapshot(ui_remote_scope_t *out) {
                                   : scope_sample_period_ns();
     out->frame_id = scope_frame_id;
     out->count = 0;
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        out->min_raw[ch] = scope_filtered_min_raw(ch);
+        out->max_raw[ch] = scope_filtered_max_raw(ch);
+    }
     // Only the normal triggered Y-T capture is exposed; roll modes keep their
     // data elsewhere and are not supported yet.
     out->valid = (ui.mode == UI_MODE_SCOPE && scope_frame_valid &&
