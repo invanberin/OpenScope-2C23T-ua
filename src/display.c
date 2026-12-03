@@ -143,9 +143,15 @@ static void lcd_data(uint16_t data) {
 void lcd_init(void) {
     fsmc_lcd_gpio_init();
 
-    lcd_cmd(0x28);
+    // Hardware reset of the panel, as in the stock firmware:
+    // PD6 low for 1 ms, high, then 10 ms before the first command.
+    gpio_clear(GPIOD_BASE, 1u << 6);
+    delay_ms(1);
+    gpio_set(GPIOD_BASE, 1u << 6);
+    delay_ms(10);
+
     lcd_cmd(0x11);
-    delay_ms(60);
+    delay_ms(120); // ST7789 needs 120 ms after Sleep Out
     lcd_cmd(0x36); lcd_data(0xA0);
     lcd_cmd(0x3A); lcd_data(0x05);
     lcd_cmd(0xB2); lcd_data(0x0C); lcd_data(0x0C); lcd_data(0x00); lcd_data(0x33); lcd_data(0x33);

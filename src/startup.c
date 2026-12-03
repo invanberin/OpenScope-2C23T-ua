@@ -88,7 +88,12 @@ void Reset_Handler(void) {
         "ldr r0, =0x40010814\n"
         "movs r1, #0x01\n"
         "str r1, [r0]\n"
+        "ldr r0, =0xE000ED88\n"     // CPACR: enable FPU (CP10/CP11), float code is used
+        "ldr r1, [r0]\n"
+        "orr r1, r1, #0xf00000\n"
+        "str r1, [r0]\n"
         "dsb\n"
+        "isb\n"
         "b Reset_Handler_C\n"
     );
 }
