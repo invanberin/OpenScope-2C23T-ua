@@ -34,6 +34,12 @@ upstream has since fixed the same problem, the table says so. One commit per top
 | Multimeter | One beep per contact | **u17: not tested on a device** |
 | Diagnostics | Event log in RAM (`LOG?`), CPU clock and loop timing (`DIAG?`) | yes |
 
+## Documentation
+
+- [User guide](docs/USER_GUIDE.md) ([українською](docs/USER_GUIDE.uk.md)) - flashing, USB modes, the desktop client, calibration.
+- [Testing and debugging](docs/TESTING.md) ([українською](docs/TESTING.uk.md)) - autotest, host tests, test map, known bugs, bug reports.
+- [COM protocol](docs/PROTOCOL.md), [hardware notes](docs/HARDWARE.md).
+
 ## Hardware
 
 Only **FNIRSI 2C23T HW V0.4** (FPGA Gowin, firmware starts at `0x08007000`). How to tell: the stock firmware
