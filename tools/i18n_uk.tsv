@@ -191,3 +191,8 @@ STORAGE WRITE ERROR	ПОМИЛКА ЗАПИСУ В СХОВИЩЕ
 NOT ENOUGH FREE SPACE	НЕДОСТАТНЬО МІСЦЯ
 BACKUP VERIFY ERROR	ПОМИЛКА ПЕРЕВІРКИ КОПІЇ
 AVERAGE	УСЕРЕДН.
+# u10
+AVG	СЕР
+FILE	ФАЙЛ
+POINTS	ТОЧКИ
+HZ	ГЦ

@@ -16,7 +16,7 @@
 //
 // Replies never start before a command, so the port stays quiet unless asked.
 
-#define REMOTE_FW_TAG "OpenScope-USB-1"
+#define REMOTE_FW_TAG "OpenScope-USB-2"
 #define REMOTE_WRITE_TIMEOUT_MS 1000u
 
 typedef struct {
@@ -251,7 +251,8 @@ static void cmd_scope(void) {
 
 static void cmd_diag(void) {
     uint16_t d[USB_CDC_DIAG_COUNT];
-    char line[64];
+    board_timing_t t;
+    char line[128];
     char *p = put_str(line, "DIAG");
 
     usb_cdc_diag(d);
@@ -259,6 +260,19 @@ static void cmd_diag(void) {
         p = put_str(p, ",");
         p = put_u32(p, d[i]);
     }
+    // u10: частота ядра (кГц), реальна тривалість delay_ms(1) (мкс), середній (0,1 мс) і
+    // найдовший (мс) прохід головного циклу з минулого DIAG?, кількість проходів.
+    board_timing_measure(&t);
+    p = put_str(p, ",");
+    p = put_u32(p, t.cpu_khz);
+    p = put_str(p, ",");
+    p = put_u32(p, t.delay1_us);
+    p = put_str(p, ",");
+    p = put_u32(p, t.loop_avg_x10);
+    p = put_str(p, ",");
+    p = put_u32(p, t.loop_max_ms);
+    p = put_str(p, ",");
+    p = put_u32(p, t.loops);
     send_line(line, p);
 }
 
@@ -320,6 +334,613 @@ static void cmd_cfg_set(const char *arg) {
     }
 }
 
+// --- u10: повний буфер і генератор -----------------------------------------
+
+static uint8_t equals(const char *a, const char *b);
+
+// Надсилає один канал із буфера, де CH1/CH2 лежать почергово, без копії всього буфера.
+static uint8_t send_channel(const uint8_t *interleaved, uint16_t count, uint8_t ch) {
+    uint8_t chunk[64];
+
+    for (uint16_t i = 0; i < count;) {
+        uint8_t n = 0;
+
+        while (n < sizeof(chunk) && i < count) {
+            chunk[n++] = interleaved[(uint16_t)(i * 2u + ch)];
+            ++i;
+        }
+        if (!usb_cdc_write(chunk, n, REMOTE_WRITE_TIMEOUT_MS)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// SCOPE:ALL? - як SCOPE?, але весь буфер захоплення (2048 відліків на канал) і ще три поля:
+// початок і довжина видимого вікна та номер відліку тригера.
+static void cmd_scope_all(void) {
+    char line[160];
+    char *p;
+    uint16_t count;
+    uint16_t view_start;
+    uint16_t view_count;
+    uint16_t trig;
+    const uint8_t *raw;
+
+    ui_remote_scope_snapshot(&scope_snapshot); // поля заголовка й min/max - ті самі, що в SCOPE?
+    raw = ui_remote_scope_raw(&count, &view_start, &view_count, &trig);
+    if (!raw) {
+        count = 0;
+    }
+    p = put_str(line, "BIN,SCOPEALL,");
+    p = put_u32(p, (uint32_t)count * 2u);
+    p = put_str(p, ",");
+    p = put_u32(p, raw ? 1u : 0u);
+    p = put_str(p, ",");
+    p = put_u32(p, scope_snapshot.display);
+    p = put_str(p, ",");
+    p = put_u32(p, count);
+    p = put_str(p, ",");
+    p = put_u32(p, scope_snapshot.sample_period_ns);
+    p = put_str(p, ",");
+    p = put_u32(p, scope_snapshot.frame_id);
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        p = put_str(p, ",");
+        p = put_u32(p, scope_snapshot.enabled[ch]);
+        p = put_str(p, ",");
+        p = put_u32(p, scope_snapshot.vdiv_mv[ch]);
+        p = put_str(p, ",");
+        p = put_u32(p, scope_snapshot.dc[ch]);
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        p = put_str(p, ",");
+        p = put_u32(p, scope_snapshot.min_raw[ch]);
+        p = put_str(p, ",");
+        p = put_u32(p, scope_snapshot.max_raw[ch]);
+    }
+    p = put_str(p, ",");
+    p = put_u32(p, view_start);
+    p = put_str(p, ",");
+    p = put_u32(p, view_count);
+    p = put_str(p, ",");
+    p = put_u32(p, trig);
+    send_line(line, p);
+    if (raw && (!send_channel(raw, count, 0) || !send_channel(raw, count, 1))) {
+        return;
+    }
+    send_bytes("\n", 1);
+}
+
+static void cmd_gen_get(void) {
+    ui_remote_gen_t g;
+    char line[80];
+    char *p = put_str(line, "GEN,");
+
+    ui_remote_gen_get(&g);
+    p = put_u32(p, g.running);
+    p = put_str(p, ",");
+    p = put_u32(p, g.wave);
+    p = put_str(p, ",");
+    p = put_u32(p, g.freq_hz);
+    p = put_str(p, ",");
+    p = put_u32(p, g.duty_percent);
+    p = put_str(p, ",");
+    p = put_u32(p, g.amp_tenths_v);
+    p = put_str(p, ",");
+    p = put_u32(p, g.wave_count);
+    send_line(line, p);
+}
+
+// GEN:WAVES? - номери й назви форм, які приймає генератор: WAVES,0=SINE,1=RECT,...
+static void cmd_gen_waves(void) {
+    char line[320];
+    char *p = put_str(line, "WAVES");
+    ui_remote_gen_t g;
+
+    ui_remote_gen_get(&g);
+    for (uint8_t w = 0; w < g.wave_count; ++w) {
+        if (!ui_remote_gen_wave_valid(w)) {
+            continue;
+        }
+        p = put_str(p, ",");
+        p = put_u32(p, w);
+        p = put_str(p, "=");
+        p = put_str(p, ui_remote_gen_wave_name(w));
+    }
+    send_line(line, p);
+}
+
+static uint8_t parse_u32_list(const char *arg, uint32_t *v, uint8_t want) {
+    uint8_t n = 0;
+
+    while (*arg && n < want) {
+        uint32_t value = 0;
+        uint8_t digits = 0;
+
+        while (*arg >= '0' && *arg <= '9' && value < 100000000u) {
+            value = value * 10u + (uint32_t)(*arg++ - '0');
+            digits = 1;
+        }
+        if (!digits || (*arg && *arg != ',')) {
+            return 0;
+        }
+        v[n++] = value;
+        if (*arg == ',') {
+            ++arg;
+        }
+    }
+    return (n == want && !*arg) ? 1u : 0u;
+}
+
+static void gen_reply_result(uint8_t r) {
+    if (r == 0u) {
+        reply_text("OK");
+    } else {
+        reply_err(r == 1u ? "IN_DMM" : "OUT_OF_RANGE");
+    }
+}
+
+// GEN <вихід 0|1>,<форма>,<частота Гц>,<шпаруватість %>,<амплітуда 0,1 В>
+static void cmd_gen_set(const char *arg) {
+    uint32_t v[5];
+    ui_remote_gen_t g;
+
+    if (!parse_u32_list(arg, v, 5) || v[1] > 255u || v[3] > 255u || v[4] > 255u) {
+        reply_err("BAD_ARG");
+        return;
+    }
+    g.running = (uint8_t)v[0];
+    g.wave = (uint8_t)v[1];
+    g.freq_hz = v[2];
+    g.duty_percent = (uint8_t)v[3];
+    g.amp_tenths_v = (uint8_t)v[4];
+    gen_reply_result(ui_remote_gen_set(&g));
+}
+
+// --- u10: SCPI-підмножина ---------------------------------------------------
+// Команди без "?" нічого не відповідають (як вимагає SCPI); помилку можна прочитати
+// :SYST:ERR?. Числа: напруги у вольтах, частота в герцах, час у секундах.
+
+static int16_t scpi_error;              // 0 або код останньої помилки SCPI
+static uint8_t scpi_wave_source;        // 0 = CHAN1, 1 = CHAN2
+
+// Одне слово SCPI: коротка форма - великі літери шаблону, довга - увесь шаблон.
+static uint8_t scpi_word(const char **p, const char *pattern) {
+    const char *s = *p;
+    uint8_t len = 0;
+    uint8_t short_len = 0;
+    uint8_t long_len = 0;
+
+    while (s[len] && s[len] != ':' && s[len] != ' ' && s[len] != '?') {
+        ++len;
+    }
+    while (pattern[long_len]) {
+        if (pattern[long_len] >= 'A' && pattern[long_len] <= 'Z') {
+            short_len = (uint8_t)(long_len + 1u);
+        }
+        ++long_len;
+    }
+    if (len != short_len && len != long_len) {
+        return 0;
+    }
+    for (uint8_t i = 0; i < len; ++i) {
+        char c = pattern[i];
+        if (c >= 'a' && c <= 'z') {
+            c = (char)(c - 'a' + 'A');
+        }
+        if (s[i] != c) {
+            return 0;
+        }
+    }
+    *p = s + len;
+    return 1;
+}
+
+// Як scpi_word, але слово може закінчуватися номером каналу 1/2 (CHAN1, CHANNEL2).
+static uint8_t scpi_word_ch(const char **p, const char *pattern, uint8_t *ch) {
+    char word[16];
+    const char *s = *p;
+    const char *w = word;
+    uint8_t n = 0;
+
+    while (s[n] && s[n] != ':' && s[n] != ' ' && s[n] != '?' && n < sizeof(word) - 1u) {
+        word[n] = s[n];
+        ++n;
+    }
+    if (n < 2u || (word[n - 1u] != '1' && word[n - 1u] != '2')) {
+        return 0;
+    }
+    *ch = (uint8_t)(word[n - 1u] - '1');
+    word[n - 1u] = 0;
+    if (!scpi_word(&w, pattern) || *w) {
+        return 0;
+    }
+    *p = s + n;
+    return 1;
+}
+
+static uint8_t scpi_sep(const char **p) {
+    if (**p == ':') {
+        ++*p;
+        return 1;
+    }
+    return 0;
+}
+
+static void scpi_fail(int16_t code) {
+    scpi_error = code;
+}
+
+// Число з десятковою крапкою й порядком (1.5, 2E3, 0.25e-1) -> значення x 10^scale (ціле).
+static uint8_t scpi_number(const char *s, int8_t scale, int32_t *out) {
+    int32_t mant = 0;
+    int8_t exp10 = 0;
+    uint8_t neg = 0;
+    uint8_t digits = 0;
+    uint8_t frac = 0;
+
+    while (*s == ' ') {
+        ++s;
+    }
+    if (*s == '-' || *s == '+') {
+        neg = (uint8_t)(*s == '-');
+        ++s;
+    }
+    while ((*s >= '0' && *s <= '9') || (*s == '.' && !frac)) {
+        if (*s == '.') {
+            frac = 1;
+        } else if (mant < 100000000) {
+            mant = mant * 10 + (*s - '0');
+            exp10 = (int8_t)(exp10 - (frac ? 1 : 0));
+            digits = 1;
+        } else if (!frac) {
+            ++exp10; // зайві цілі цифри
+        }
+        ++s;
+    }
+    if (!digits) {
+        return 0;
+    }
+    if (*s == 'E') {
+        int8_t e = 0;
+        uint8_t eneg = 0;
+
+        ++s;
+        if (*s == '-' || *s == '+') {
+            eneg = (uint8_t)(*s == '-');
+            ++s;
+        }
+        if (*s < '0' || *s > '9') {
+            return 0;
+        }
+        while (*s >= '0' && *s <= '9' && e < 30) {
+            e = (int8_t)(e * 10 + (*s++ - '0'));
+        }
+        exp10 = (int8_t)(exp10 + (eneg ? -e : e));
+    }
+    while (*s == ' ') {
+        ++s;
+    }
+    if (*s) {
+        return 0;
+    }
+    exp10 = (int8_t)(exp10 + scale);
+    while (exp10 > 0) {
+        if (mant > 214748364) {
+            return 0;
+        }
+        mant *= 10;
+        --exp10;
+    }
+    while (exp10 < 0) {
+        mant /= 10;
+        ++exp10;
+    }
+    *out = neg ? -mant : mant;
+    return 1;
+}
+
+// value x 10^exp у вигляді "<ціле>E<порядок>" (Python float() і pyvisa це читають).
+static char *put_sci(char *p, int32_t value, int8_t exp) {
+    p = put_i32(p, value);
+    p = put_str(p, "E");
+    return put_i32(p, exp);
+}
+
+static void reply_sci(int32_t value, int8_t exp) {
+    char line[32];
+    char *p = put_sci(line, value, exp);
+
+    send_line(line, p);
+}
+
+static const char *scpi_arg(const char *p) {
+    while (*p == ' ') {
+        ++p;
+    }
+    return p;
+}
+
+static void scpi_waveform(const char *p) {
+    uint16_t count;
+    uint16_t view_start;
+    uint16_t view_count;
+    uint16_t trig;
+    const uint8_t *raw;
+    uint8_t ch = 0;
+
+    if (scpi_word(&p, "SOURce")) {
+        if (*p == '?') {
+            reply_text(scpi_wave_source ? "CHAN2" : "CHAN1");
+        } else if (*p == ' ' && (p = scpi_arg(p), scpi_word_ch(&p, "CHANnel", &ch)) && !*p) {
+            scpi_wave_source = ch;
+        } else {
+            scpi_fail(-224);
+        }
+        return;
+    }
+    if (scpi_word(&p, "DATA") && *p == '?') {
+        char hdr[8];
+        char *h = hdr;
+
+        raw = ui_remote_scope_raw(&count, &view_start, &view_count, &trig);
+        if (!raw) {
+            count = 0;
+        }
+        // IEEE 488.2: #4NNNN + байти + \n
+        h = put_str(h, "#4");
+        *h++ = (char)('0' + count / 1000u % 10u);
+        *h++ = (char)('0' + count / 100u % 10u);
+        *h++ = (char)('0' + count / 10u % 10u);
+        *h++ = (char)('0' + count % 10u);
+        send_bytes(hdr, (uint16_t)(h - hdr));
+        if (raw && !send_channel(raw, count, scpi_wave_source)) {
+            return;
+        }
+        send_bytes("\n", 1);
+        return;
+    }
+    if (scpi_word(&p, "PREamble") && *p == '?') {
+        char line[160];
+        char *q;
+        uint32_t vdiv_mv;
+
+        ui_remote_scope_snapshot(&scope_snapshot);
+        raw = ui_remote_scope_raw(&count, &view_start, &view_count, &trig);
+        if (!raw) {
+            count = 0;
+        }
+        vdiv_mv = scope_snapshot.vdiv_mv[scpi_wave_source];
+        // Як у Rigol: формат(0=BYTE), тип(0), точок, 1, крок часу, початок часу, 0,
+        // крок напруги (В на відлік = В/под / 26,5), 0, відлік нуля (128).
+        q = put_str(line, "0,0,");
+        q = put_u32(q, count);
+        q = put_str(q, ",1,");
+        q = put_sci(q, (int32_t)scope_snapshot.sample_period_ns, -9);
+        q = put_str(q, ",");
+        q = put_sci(q, -(int32_t)((uint32_t)trig * scope_snapshot.sample_period_ns), -9);
+        q = put_str(q, ",0,");
+        q = put_sci(q, (int32_t)(vdiv_mv * 37700u / 1000u), -6); // 754/20000 мВ на (мВ/под)
+        q = put_str(q, ",0,128");
+        send_line(line, q);
+        return;
+    }
+    scpi_fail(-113);
+}
+
+static void scpi_measure(const char *p) {
+    static const char *const names[] = {"VPP", "VMAX", "VMIN", "VAVerage", "VRMS", "FREQuency"};
+    uint8_t what = 0xFFu;
+    uint8_t ch = 0;
+    uint8_t ok;
+    int32_t v;
+
+    for (uint8_t i = 0; i < 6u; ++i) {
+        if (scpi_word(&p, names[i])) {
+            what = i;
+            break;
+        }
+    }
+    if (what == 0xFFu || *p != '?') {
+        scpi_fail(-113);
+        return;
+    }
+    ++p;
+    p = scpi_arg(p);
+    if (*p && (!scpi_word_ch(&p, "CHANnel", &ch) || *p)) {
+        scpi_fail(-224);
+        return;
+    }
+    v = ui_remote_measure(ch, what, &ok);
+    if (!ok) {
+        reply_text("9.9E37"); // SCPI: немає значення
+    } else if (what == UI_REMOTE_MEAS_FREQ) {
+        reply_sci(v, 0);
+    } else {
+        reply_sci(v, -3);
+    }
+}
+
+static void scpi_channel(uint8_t ch, const char *p) {
+    ui_remote_cfg_t cfg;
+    int16_t *c;
+
+    ui_remote_scope_cfg_get(&cfg);
+    c = &cfg.v[6 + ch * 5];
+    if (scpi_word(&p, "SCALe") && *p == '?') {
+        ui_remote_scope_snapshot(&scope_snapshot);
+        reply_sci((int32_t)scope_snapshot.vdiv_mv[ch], -3);
+    } else if (scpi_word(&p, "COUPling") && *p == '?') {
+        reply_text(c[3] ? "DC" : "AC");
+    } else if (scpi_word(&p, "DISPlay") && *p == '?') {
+        reply_text(c[0] ? "1" : "0");
+    } else if (scpi_word(&p, "PROBe") && *p == '?') {
+        reply_text(c[1] ? "10" : "1");
+    } else {
+        scpi_fail(-113);
+    }
+}
+
+static void scpi_source(const char *p) {
+    ui_remote_gen_t g;
+    int32_t v;
+    uint8_t r;
+
+    ui_remote_gen_get(&g);
+    if (scpi_word(&p, "FUNCtion")) {
+        if (*p == '?') {
+            reply_text(ui_remote_gen_wave_name(g.wave));
+            return;
+        }
+        p = scpi_arg(p);
+        r = 0xFFu;
+        for (uint8_t w = 0; w < g.wave_count; ++w) {
+            const char *a = p;
+            const char *b = ui_remote_gen_wave_name(w);
+
+            while (*a && *a == *b) {
+                ++a;
+                ++b;
+            }
+            if (ui_remote_gen_wave_valid(w) && !*a && !*b) {
+                r = w;
+            }
+        }
+        if (r == 0xFFu && scpi_number(p, 0, &v) && v >= 0 && v < g.wave_count) {
+            r = (uint8_t)v;
+        }
+        if (r == 0xFFu) {
+            scpi_fail(-224);
+            return;
+        }
+        g.wave = r;
+    } else if (scpi_word(&p, "FREQuency")) {
+        if (*p == '?') {
+            reply_sci((int32_t)g.freq_hz, 0);
+            return;
+        }
+        if (!scpi_number(p, 0, &v) || v < 0) {
+            scpi_fail(-224);
+            return;
+        }
+        g.freq_hz = (uint32_t)v;
+    } else if (scpi_word(&p, "VOLTage")) {
+        if (*p == '?') {
+            reply_sci(g.amp_tenths_v, -1);
+            return;
+        }
+        if (!scpi_number(p, 1, &v) || v < 0 || v > 255) {
+            scpi_fail(-224);
+            return;
+        }
+        g.amp_tenths_v = (uint8_t)v;
+    } else if (scpi_word(&p, "DCYCle")) {
+        if (*p == '?') {
+            reply_sci(g.duty_percent, 0);
+            return;
+        }
+        if (!scpi_number(p, 0, &v) || v < 0 || v > 255) {
+            scpi_fail(-224);
+            return;
+        }
+        g.duty_percent = (uint8_t)v;
+    } else {
+        scpi_fail(-113);
+        return;
+    }
+    r = ui_remote_gen_set(&g);
+    if (r) {
+        scpi_fail(r == 1u ? -221 : -222); // -221 конфлікт налаштувань, -222 поза межами
+    }
+}
+
+static void scpi_output(const char *p) {
+    ui_remote_gen_t g;
+
+    ui_remote_gen_get(&g);
+    if (*p == '?') {
+        reply_text(g.running ? "1" : "0");
+        return;
+    }
+    p = scpi_arg(p);
+    if (equals(p, "ON") || equals(p, "1")) {
+        g.running = 1;
+    } else if (equals(p, "OFF") || equals(p, "0")) {
+        g.running = 0;
+    } else {
+        scpi_fail(-224);
+        return;
+    }
+    if (ui_remote_gen_set(&g)) {
+        scpi_fail(-221);
+    }
+}
+
+static void scpi_execute(const char *p) {
+    uint8_t ch;
+
+    scpi_sep(&p);
+    if (equals(p, "*OPC?")) {
+        reply_text("1");
+    } else if (equals(p, "*CLS")) {
+        scpi_error = 0;
+    } else if (scpi_word(&p, "RUN") && !*p) {
+        if (ui_remote_set_running(1, 0)) {
+            scpi_fail(-221);
+        }
+    } else if (scpi_word(&p, "STOP") && !*p) {
+        if (ui_remote_set_running(0, 0)) {
+            scpi_fail(-221);
+        }
+    } else if (scpi_word(&p, "SINGle") && !*p) {
+        if (ui_remote_set_running(1, 1)) {
+            scpi_fail(-221);
+        }
+    } else if (scpi_word(&p, "WAVeform") && scpi_sep(&p)) {
+        scpi_waveform(p);
+    } else if (scpi_word(&p, "MEASure") && scpi_sep(&p)) {
+        scpi_measure(p);
+    } else if (scpi_word_ch(&p, "CHANnel", &ch) && scpi_sep(&p)) {
+        scpi_channel(ch, p);
+    } else if (scpi_word(&p, "TIMebase") && scpi_sep(&p) && scpi_word(&p, "SCALe") && *p == '?') {
+        reply_sci((int32_t)ui_remote_timebase_ns_per_div(), -9);
+    } else if (scpi_word(&p, "SOURce") && scpi_sep(&p)) {
+        scpi_source(p);
+    } else if (scpi_word(&p, "OUTPut")) {
+        scpi_output(p);
+    } else if (scpi_word(&p, "DMM") && scpi_sep(&p)) {
+        if (scpi_word(&p, "READ") && *p == '?') {
+            reply_text(dmm_value_text());
+        } else if (scpi_word(&p, "UNIT") && *p == '?') {
+            reply_text(dmm_unit_text());
+        } else {
+            scpi_fail(-113);
+        }
+    } else if (scpi_word(&p, "SYSTem") && scpi_sep(&p) && scpi_word(&p, "ERRor") && *p == '?') {
+        static const struct {
+            int16_t code;
+            const char *text;
+        } texts[] = {
+            {0, "0,\"No error\""},
+            {-113, "-113,\"Undefined header\""},
+            {-221, "-221,\"Settings conflict\""},
+            {-222, "-222,\"Data out of range\""},
+            {-224, "-224,\"Illegal parameter value\""},
+        };
+        const char *text = texts[0].text;
+
+        for (uint8_t i = 0; i < sizeof(texts) / sizeof(texts[0]); ++i) {
+            if (texts[i].code == scpi_error) {
+                text = texts[i].text;
+            }
+        }
+        reply_text(text);
+        scpi_error = 0;
+    } else {
+        scpi_fail(-113);
+    }
+}
+
 // --- dispatcher -------------------------------------------------------------
 
 static uint8_t starts_with(const char *s, const char *prefix) {
@@ -337,6 +958,15 @@ static uint8_t equals(const char *a, const char *b) {
         ++b;
     }
     return (!*a && !*b) ? 1u : 0u;
+}
+
+static uint8_t has_colon(const char *s) {
+    while (*s) {
+        if (*s++ == ':') {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void execute(char *cmd) {
@@ -363,10 +993,20 @@ static void execute(char *cmd) {
         cmd_scope();
     } else if (equals(cmd, "DIAG?")) {
         cmd_diag();
+    } else if (equals(cmd, "SCOPE:ALL?")) {
+        cmd_scope_all();
+    } else if (equals(cmd, "GEN?")) {
+        cmd_gen_get();
+    } else if (equals(cmd, "GEN:WAVES?")) {
+        cmd_gen_waves();
+    } else if (starts_with(cmd, "GEN ")) {
+        cmd_gen_set(cmd + 4);
     } else if (equals(cmd, "SCOPECFG?")) {
         cmd_cfg_get();
     } else if (starts_with(cmd, "SCOPECFG ")) {
         cmd_cfg_set(cmd + 9);
+    } else if (cmd[0] == ':' || cmd[0] == '*' || has_colon(cmd)) {
+        scpi_execute(cmd); // SCPI: ":MEAS:VPP? CHAN1", "MEAS:VPP?", "*OPC?"
     } else {
         reply_err("UNKNOWN_COMMAND");
     }

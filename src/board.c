@@ -108,6 +108,82 @@ uint32_t load_counter_elapsed(uint32_t start, uint32_t end) {
     return (start - end) & 0x00FFFFFFu;
 }
 
+static uint16_t loop_last_fn;
+static uint8_t loop_fn_valid;
+static uint32_t loop_sum_ms;
+static uint32_t loop_count;
+static uint16_t loop_max_ms;
+
+static uint16_t usb_frame_number(void) {
+    return (uint16_t)(USB_FNR & 0x07FFu);
+}
+
+void board_loop_mark(void) {
+    uint16_t fn = usb_frame_number();
+
+    if (loop_fn_valid) {
+        uint16_t d = (uint16_t)((fn - loop_last_fn) & 0x07FFu);
+
+        loop_sum_ms += d;
+        ++loop_count;
+        if (d > loop_max_ms) {
+            loop_max_ms = d;
+        }
+    }
+    loop_last_fn = fn;
+    loop_fn_valid = 1;
+}
+
+// Чекає на зміну номера кадру SOF; 0 - кадри не йдуть (USB не підключено).
+static uint8_t usb_frame_wait_next(uint16_t *fn) {
+    uint16_t start = usb_frame_number();
+
+    for (uint32_t guard = 0; guard < 20000000u; ++guard) {
+        uint16_t now = usb_frame_number();
+        if (now != start) {
+            *fn = now;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void board_timing_measure(board_timing_t *out) {
+    uint16_t fn;
+    uint32_t t0;
+    uint32_t cycles = 0;
+
+    out->cpu_khz = 0;
+    out->delay1_us = 0;
+    if (usb_frame_wait_next(&fn)) {
+        uint16_t target = (uint16_t)((fn + 8u) & 0x07FFu);
+
+        t0 = load_counter_read();
+        while (usb_frame_number() != target) {
+            if (load_counter_elapsed(t0, load_counter_read()) > 0x00F00000u) {
+                break; // SysTick (24 біти) от-от переповниться - кадри зникли
+            }
+        }
+        if (usb_frame_number() == target) {
+            cycles = load_counter_elapsed(t0, load_counter_read());
+        }
+    }
+    if (cycles) {
+        out->cpu_khz = cycles / 8u;
+        t0 = load_counter_read();
+        delay_ms(4);
+        cycles = load_counter_elapsed(t0, load_counter_read());
+        out->delay1_us = cycles * 250u / out->cpu_khz; // 4 мс при до ~1 ГГц влазить у 32 біти
+    }
+    out->loop_avg_x10 = loop_count ? (uint16_t)((loop_sum_ms * 10u + loop_count / 2u) / loop_count) : 0u;
+    out->loop_max_ms = loop_max_ms;
+    out->loops = loop_count;
+    loop_sum_ms = 0;
+    loop_count = 0;
+    loop_max_ms = 0;
+    loop_fn_valid = 0;
+}
+
 void power_key_exti_init(void) {
     g_power_off_requested = 0;
     AFIO_EXTICR1 = (AFIO_EXTICR1 & ~(0xFu << 12)) | (0x3u << 12); // EXTI3 = port D

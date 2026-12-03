@@ -37,7 +37,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1-u9"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u10"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -304,6 +304,9 @@ static uint16_t scope_frame_id;
 static uint8_t scope_min_raw[2];
 static uint8_t scope_max_raw[2];
 static uint8_t scope_avg_raw[2];
+// Значок AVG у заголовку: 0 - усереднення вимкнено, 1 - працює, 2 - вибрано, але кадр без тригера.
+static uint8_t scope_avg_indicator;
+static uint8_t scope_avg_indicator_dirty;
 static uint32_t scope_sq_sum_raw[2];
 static int32_t scope_mean_mv[2];
 static uint8_t scope_measure_min_hist[2][SCOPE_MEASURE_WINDOW];
@@ -1099,8 +1102,13 @@ static void draw_all_active_status_icons(uint16_t start_x, uint16_t y, uint16_t 
         }
     }
 
+    if (ui.mode == UI_MODE_SCOPE && scope_avg_indicator) {
+        draw_header_icon(current_x, y, "AVG", scope_avg_indicator == 1u ? C_SCOPE : C_WARN, bg);
+        current_x -= 30u;
+    }
+
     if (scope_math_mode) {
-        draw_header_icon(current_x, y, "MAT", C_GEN, bg); 
+        draw_header_icon(current_x, y, "MAT", C_GEN, bg);
         current_x -= 30u;
     }
 
@@ -4824,8 +4832,17 @@ static uint8_t scope_poll_frame(void) {
     if (!scope_trigger_accepts_capture(trigger_found)) {
         return 0;
     }
-    if (!scope_average_frame(trigger_found, &trigger_offset)) {
-        scope_copy_capture_samples();
+    {
+        uint8_t averaged = scope_average_frame(trigger_found, &trigger_offset);
+        uint8_t indicator = ui_settings.scope_avg ? (averaged ? 1u : 2u) : 0u;
+
+        if (!averaged) {
+            scope_copy_capture_samples();
+        }
+        if (indicator != scope_avg_indicator) {
+            scope_avg_indicator = indicator;
+            scope_avg_indicator_dirty = 1;
+        }
     }
 
     scope_frame_valid = 1;
@@ -6767,7 +6784,17 @@ static void draw_gen_param_chip(uint16_t x, uint16_t y, uint16_t w, uint8_t para
 
     lcd_rect(x, y, w, 32, chip_bg);
     lcd_rect(x, y, w, 2, C_GEN);
-    lcd_text((uint16_t)(x + 6u), (uint16_t)(y + 4u), gen_param_labels[param], fg, chip_bg, 1);
+    {
+        // У довільній формі чипи частоти й шпаруватості показують файл і кількість точок.
+        const char *label = gen_param_labels[param];
+
+        if (ui.gen_wave == SIGGEN_WAVE_ARBITRARY && param == GEN_PARAM_FREQ) {
+            label = "FILE";
+        } else if (ui.gen_wave == SIGGEN_WAVE_ARBITRARY && param == GEN_PARAM_DUTY) {
+            label = "POINTS";
+        }
+        lcd_text((uint16_t)(x + 6u), (uint16_t)(y + 4u), label, fg, chip_bg, 1);
+    }
     if (param == GEN_PARAM_FREQ && ui.gen_wave != SIGGEN_WAVE_ARBITRARY) {
         uint16_t value_y = (uint16_t)(y + 15u);
         uint16_t digit_x = (uint16_t)(x + 4u);
@@ -6842,34 +6869,24 @@ static void draw_gen_param_row(uint16_t x, uint16_t y) {
         freq_val = arb_file_index < arb_file_count() ? arb_file_name(arb_file_index) : "NO FILE";
         {
             static char pts_buf[8];
-            uint16_t cnt;
-            uint16_t div;
-            uint8_t pos;
-            uint8_t started;
+            uint16_t cnt = arb_sample_count;
+            uint16_t div = 1000;
+            uint8_t pos = 0;
+            uint8_t started = 0;
 
-            cnt = arb_sample_count;
-            if (cnt == 0) {
-                cnt = 1;
-            }
-            pos = 0;
-            started = 0;
-            div = 1000;
-            while (div > 0) {
-                uint8_t digit = (uint8_t)(cnt / div);
-                cnt %= div;
-                if (digit > 0 || started || div == 1) {
-                    started = 1;
-                    pts_buf[pos++] = (char)('0' + digit);
-                }
-                div /= 10;
-            }
-            if (pos >= 4) {
-                pts_buf[pos++] = 'p';
-                pts_buf[pos++] = 't';
+            // Лише число точок (підпис чипа - POINTS/ТОЧКИ); без файлу - прочерк замість "1pts".
+            if (cnt == 0u) {
+                pts_buf[pos++] = '-';
             } else {
-                pts_buf[pos++] = 'p';
-                pts_buf[pos++] = 't';
-                pts_buf[pos++] = 's';
+                while (div > 0) {
+                    uint8_t digit = (uint8_t)(cnt / div);
+                    cnt %= div;
+                    if (digit > 0 || started || div == 1) {
+                        started = 1;
+                        pts_buf[pos++] = (char)('0' + digit);
+                    }
+                    div /= 10;
+                }
             }
             pts_buf[pos] = 0;
             duty_val = pts_buf;
@@ -9861,6 +9878,12 @@ static void ui_handle_menu_keys(uint32_t events) {
         return;
     }
 
+    // Сітка налаштувань коротка, автоповтор їй не потрібен. Якщо головний цикл тут швидший за
+    // розрахункові 20 мс, звичайне натискання тугої кнопки доживало до автоповтору й перескакувало пункт.
+    if (events & KEY_REPEAT) {
+        return;
+    }
+
     if (events & KEY_RIGHT) {
         cycle_u8(&ui.settings_row, SETTINGS_SELECTABLE_COUNT, 1);
         ui_render();
@@ -10883,6 +10906,10 @@ void ui_tick(uint32_t elapsed_ms) {
                 } else if (!rendered) {
                     ui_render_scope_frame();
                 }
+                if (scope_avg_indicator_dirty) {
+                    scope_avg_indicator_dirty = 0;
+                    ui_redraw_battery_status(); // значок AVG у заголовку
+                }
             }
         } else {
             ui.scope_ms = (uint16_t)scope_next;
@@ -11053,4 +11080,135 @@ uint8_t ui_remote_scope_cfg_set(const int16_t v[UI_REMOTE_CFG_FIELDS]) {
     scope_trace_invalidate();
     scope_hw_arm();
     return 0;
+}
+
+// --- u10: повний буфер, генератор і числові вимірювання для протоколу ------------------------
+
+const uint8_t *ui_remote_scope_raw(uint16_t *count, uint16_t *view_start, uint16_t *view_count,
+                                   uint16_t *trig_index) {
+    *count = 0;
+    *view_start = 0;
+    *view_count = 0;
+    *trig_index = 0;
+    if (!(ui.mode == UI_MODE_SCOPE && scope_frame_valid &&
+          ui.scope_display == SCOPE_DISPLAY_YT && !scope_slow_roll_active())) {
+        return 0;
+    }
+    *count = SCOPE_SAMPLE_COUNT;
+    *view_start = scope_capture_window_start();
+    *view_count = scope_visible_sample_count();
+    *trig_index = (uint16_t)(*view_start + scope_trigger_screen_sample_pos());
+    return scope_samples; // CH1 і CH2 почергово: [CH1 0][CH2 0][CH1 1]...
+}
+
+int32_t ui_remote_measure(uint8_t ch, uint8_t what, uint8_t *ok) {
+    uint8_t min_raw;
+    uint8_t max_raw;
+
+    *ok = 0;
+    if (ch > 1u || !(ui.mode == UI_MODE_SCOPE && scope_frame_valid && scope_ch_enabled[ch])) {
+        return 0;
+    }
+    *ok = 1;
+    min_raw = scope_filtered_min_raw(ch);
+    max_raw = scope_filtered_max_raw(ch);
+    if (what == UI_REMOTE_MEAS_VPP) {
+        return (int32_t)scope_raw_span_mv(ch, max_raw >= min_raw ? (uint8_t)(max_raw - min_raw) : 0u);
+    } else if (what == UI_REMOTE_MEAS_VMAX) {
+        return scope_raw_delta_mv(ch, max_raw);
+    } else if (what == UI_REMOTE_MEAS_VMIN) {
+        return scope_raw_delta_mv(ch, min_raw);
+    } else if (what == UI_REMOTE_MEAS_VAVG) {
+        return scope_filtered_mean_mv(ch);
+    } else if (what == UI_REMOTE_MEAS_VRMS) {
+        return (int32_t)scope_rms_raw_mv(ch, scope_filtered_rms_raw(ch));
+    } else if (what == UI_REMOTE_MEAS_FREQ) {
+        return (int32_t)scope_filtered_freq_hz(ch);
+    }
+    *ok = 0;
+    return 0;
+}
+
+uint8_t ui_remote_set_running(uint8_t run, uint8_t single) {
+    if (ui.mode != UI_MODE_SCOPE || ui.overlay != UI_OVERLAY_NONE) {
+        return 1;
+    }
+    if (single) {
+        ui.scope_trigger_mode = SCOPE_TRIGGER_SINGLE;
+        run = 1;
+    }
+    ui.running = run ? 1u : 0u;
+    if (ui.running) {
+        scope_trigger_locked = 0;
+        scope_hw_arm();
+    }
+    ui_note_runtime_settings();
+    ui_render_mode_content();
+    return 0;
+}
+
+uint8_t ui_remote_gen_wave_valid(uint8_t wave) {
+    for (uint8_t i = 0; i < (uint8_t)sizeof(gen_wave_order); ++i) {
+        if (gen_wave_order[i] == wave) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+const char *ui_remote_gen_wave_name(uint8_t wave) {
+    return wave < SIGGEN_WAVE_COUNT ? gen_wave_labels[wave] : "";
+}
+
+void ui_remote_gen_get(ui_remote_gen_t *out) {
+    out->running = gen_running ? 1u : 0u;
+    out->wave = ui.gen_wave;
+    out->wave_count = SIGGEN_WAVE_COUNT;
+    out->freq_hz = ui.gen_freq_hz;
+    out->duty_percent = ui.gen_duty_percent;
+    out->amp_tenths_v = ui.gen_amp_tenths_v;
+}
+
+uint8_t ui_remote_gen_set(const ui_remote_gen_t *in) {
+    uint8_t wave_changed;
+
+    if (ui.mode == UI_MODE_DMM) {
+        return 1; // у мультиметрі генератор вимкнено (так задумано в прошивці)
+    }
+    if (in->running > 1u || !ui_remote_gen_wave_valid(in->wave) ||
+        in->freq_hz < GEN_MIN_FREQ_HZ || in->freq_hz > GEN_MAX_FREQ_HZ ||
+        in->duty_percent < 1u || in->duty_percent > 100u ||
+        in->amp_tenths_v < 1u || in->amp_tenths_v > 33u) {
+        return 2;
+    }
+    wave_changed = (uint8_t)(in->wave != ui.gen_wave);
+    ui.gen_wave = in->wave;
+    ui.gen_freq_hz = in->freq_hz;
+    ui.gen_duty_percent = in->duty_percent;
+    ui.gen_amp_tenths_v = in->amp_tenths_v;
+    gen_freq_sync_editor_unit();
+    if (wave_changed && ui.gen_wave == SIGGEN_WAVE_ARBITRARY) {
+        ui.gen_param = GEN_PARAM_FREQ;
+        arb_scan_files();
+        if (arb_file_index >= arb_file_count() && arb_file_count() > 0) {
+            arb_file_index = 0;
+        }
+        arb_load_waveform();
+    }
+    gen_running = in->running;
+    if (ui.mode == UI_MODE_GEN) {
+        ui.running = gen_running;
+    }
+    gen_apply();
+    ui_note_runtime_settings();
+    if (ui.mode == UI_MODE_GEN && ui.overlay == UI_OVERLAY_NONE) {
+        ui_render_mode_content();
+    } else {
+        ui_redraw_battery_status(); // значок ГЕН у заголовку
+    }
+    return 0;
+}
+
+uint32_t ui_remote_timebase_ns_per_div(void) {
+    return scope_timebase_unit_ns_value() * 10u;
 }

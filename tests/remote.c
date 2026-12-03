@@ -61,11 +61,49 @@ void ui_remote_scope_snapshot(ui_remote_scope_t *o) {
     o->vdiv_mv[0] = 1000; o->vdiv_mv[1] = 500;
     o->sample_period_ns = 800;
     o->frame_id = 42;
+    o->min_raw[0] = 10; o->max_raw[0] = 250;
     o->valid = (uint8_t)scope_valid;
     if (scope_valid) {
         o->count = 300;
         for (int i = 0; i < 300; ++i) { o->samples[0][i] = (uint8_t)i; o->samples[1][i] = (uint8_t)(255 - i); }
     }
+}
+
+
+// --- u10 mocks ---
+static uint8_t raw_buf[4096];
+const uint8_t *ui_remote_scope_raw(uint16_t *count, uint16_t *view_start, uint16_t *view_count, uint16_t *trig) {
+    *view_start = 874; *view_count = 300; *trig = 1024;
+    if (!scope_valid) { *count = 0; return 0; }
+    for (int i = 0; i < 2048; ++i) { raw_buf[i * 2] = (uint8_t)i; raw_buf[i * 2 + 1] = (uint8_t)(i >> 3); }
+    *count = 2048;
+    return raw_buf;
+}
+uint32_t ui_remote_timebase_ns_per_div(void) { return 2000000u; }
+int32_t ui_remote_measure(uint8_t ch, uint8_t what, uint8_t *ok) {
+    *ok = ch == 0;
+    return what == UI_REMOTE_MEAS_FREQ ? 1000 : (what == UI_REMOTE_MEAS_VMIN ? -340 : 680);
+}
+static int run_state = -1, single_state = -1;
+uint8_t ui_remote_set_running(uint8_t run, uint8_t single) { run_state = run; single_state = single; return 0; }
+static ui_remote_gen_t gen = {0, 0, 16, 50, 33, 4000};
+static int gen_mode_dmm;
+uint8_t ui_remote_gen_wave_valid(uint8_t w) { return w < 16 && w != 7; }
+const char *ui_remote_gen_wave_name(uint8_t w) {
+    static const char *n[] = {"SINE", "RECT", "SAW", "HALF", "FULL", "P STEP", "R STEP", "EXP UP", "EXP DN", "DC",
+                              "MULTI AUD", "SINK PLS", "LORENTZ", "TRIANGLE", "NOISE", "ARBITRARY"};
+    return w < 16 ? n[w] : "";
+}
+void ui_remote_gen_get(ui_remote_gen_t *o) { *o = gen; }
+uint8_t ui_remote_gen_set(const ui_remote_gen_t *in) {
+    if (gen_mode_dmm) return 1;
+    if (in->running > 1 || !ui_remote_gen_wave_valid(in->wave) || in->freq_hz < 1 || in->freq_hz > 2000000 ||
+        in->duty_percent < 1 || in->duty_percent > 100 || in->amp_tenths_v < 1 || in->amp_tenths_v > 33) return 2;
+    gen = *in; gen.wave_count = 16;
+    return 0;
+}
+void board_timing_measure(board_timing_t *t) {
+    t->cpu_khz = 144000; t->delay1_us = 1005; t->loop_avg_x10 = 213; t->loop_max_ms = 205; t->loops = 470;
 }
 
 static int failures;
@@ -84,7 +122,7 @@ static int out_is(const char *expect) {
 
 int main(void) {
     run("*IDN?\n");
-    CHECK(out_is("F2C23T,OpenScope-USB-1,HW4.0\n"), "idn: %.*s", (int)out_len, out_buf);
+    CHECK(out_is("F2C23T,OpenScope-USB-2,HW4.0\n"), "idn: %.*s", (int)out_len, out_buf);
 
     run("state?\r\n");
     CHECK(out_is("STATE,0,0,1,0\n"), "state: %.*s", (int)out_len, out_buf);
@@ -136,14 +174,14 @@ int main(void) {
 
     // scope
     run("SCOPE?\n");
-    const char *shdr = "BIN,SCOPE,600,1,0,300,800,42,1,1000,1,0,500,1\n";
+    const char *shdr = "BIN,SCOPE,600,1,0,300,800,42,1,1000,1,0,500,1,10,250,0,0\n";
     CHECK(out_len == strlen(shdr) + 600 + 1, "scope length %zu", out_len);
     CHECK(memcmp(out_buf, shdr, strlen(shdr)) == 0, "scope header: %.*s", (int)strlen(shdr), out_buf);
     CHECK(out_buf[strlen(shdr) + 0] == 0 && out_buf[strlen(shdr) + 299] == (uint8_t)299, "scope ch1");
     CHECK(out_buf[strlen(shdr) + 300] == 255 && out_buf[strlen(shdr) + 599] == (uint8_t)(255 - 299), "scope ch2");
     scope_valid = 0;
     run("SCOPE?\n");
-    const char *ihdr = "BIN,SCOPE,0,0,0,0,800,42,1,1000,1,0,500,1\n\n";
+    const char *ihdr = "BIN,SCOPE,0,0,0,0,800,42,1,1000,1,0,500,1,10,250,0,0\n\n";
     CHECK(out_is(ihdr), "invalid scope: %.*s", (int)out_len, out_buf);
 
     // oscilloscope settings
@@ -167,7 +205,81 @@ int main(void) {
     cfg_mode = 0;
 
     run("diag?\n");
-    CHECK(out_is("DIAG,0,11,22,33,44,55,66,77,88\n"), "diag: %.*s", (int)out_len, out_buf);
+    CHECK(out_is("DIAG,0,11,22,33,44,55,66,77,88,144000,1005,213,205,470\n"), "diag: %.*s", (int)out_len, out_buf);
+
+    // u10: повний буфер
+    scope_valid = 1;
+    run("SCOPE:ALL?\n");
+    {
+        const char *ahdr = "BIN,SCOPEALL,4096,1,0,2048,800,42,1,1000,1,0,500,1,10,250,0,0,874,300,1024\n";
+        size_t h = strlen(ahdr);
+        CHECK(out_len == h + 4096 + 1, "scope all length %zu", out_len);
+        CHECK(memcmp(out_buf, ahdr, h) == 0, "scope all header: %.*s", (int)h, out_buf);
+        CHECK(out_buf[h + 5] == 5 && out_buf[h + 2047] == (uint8_t)2047, "scope all ch1 deinterleaved");
+        CHECK(out_buf[h + 2048 + 16] == 2 && out_buf[h + 4095] == (uint8_t)(2047 >> 3), "scope all ch2 deinterleaved");
+        CHECK(out_buf[out_len - 1] == '\n', "scope all trailer");
+    }
+    scope_valid = 0;
+    run("SCOPE:ALL?\n");
+    CHECK(out_is("BIN,SCOPEALL,0,0,0,0,800,42,1,1000,1,0,500,1,10,250,0,0,874,300,1024\n\n"), "scope all invalid: %.*s", (int)out_len, out_buf);
+    scope_valid = 1;
+
+    // u10: генератор
+    run("GEN?\n");
+    CHECK(out_is("GEN,0,0,4000,50,33,16\n"), "gen get: %.*s", (int)out_len, out_buf);
+    run("GEN 1,13,1000,25,20\n");
+    CHECK(out_is("OK\n") && gen.running == 1 && gen.wave == 13 && gen.freq_hz == 1000 && gen.duty_percent == 25 && gen.amp_tenths_v == 20, "gen set: %.*s", (int)out_len, out_buf);
+    run("GEN 1,7,1000,25,20\n");
+    CHECK(out_is("ERR,OUT_OF_RANGE\n"), "gen bad wave: %.*s", (int)out_len, out_buf);
+    run("GEN 1,0,1000\n");
+    CHECK(out_is("ERR,BAD_ARG\n"), "gen short: %.*s", (int)out_len, out_buf);
+    gen_mode_dmm = 1;
+    run("GEN 0,0,1000,50,33\n");
+    CHECK(out_is("ERR,IN_DMM\n"), "gen in dmm: %.*s", (int)out_len, out_buf);
+    gen_mode_dmm = 0;
+    run("GEN:WAVES?\n");
+    CHECK(out_len > 20 && memcmp(out_buf, "WAVES,0=SINE,1=RECT,", 20) == 0 && !strstr((char *)out_buf, ",7="), "gen waves: %.*s", (int)out_len, out_buf);
+
+    // u10: SCPI
+    run("*OPC?\n");
+    CHECK(out_is("1\n"), "opc: %.*s", (int)out_len, out_buf);
+    run(":MEAS:VPP? CHAN1\n");
+    CHECK(out_is("680E-3\n"), "meas vpp: %.*s", (int)out_len, out_buf);
+    run(":measure:vmin?\n");
+    CHECK(out_is("-340E-3\n"), "meas vmin long form: %.*s", (int)out_len, out_buf);
+    run("MEAS:FREQ? CHANNEL1\n");
+    CHECK(out_is("1000E0\n"), "meas freq: %.*s", (int)out_len, out_buf);
+    run(":MEAS:VPP? CHAN2\n");
+    CHECK(out_is("9.9E37\n"), "meas missing: %.*s", (int)out_len, out_buf);
+    run(":TIM:SCAL?\n");
+    CHECK(out_is("2000000E-9\n"), "timebase: %.*s", (int)out_len, out_buf);
+    run(":CHAN1:SCAL?\n:CHANNEL1:COUPLING?\n:CHAN2:DISP?\n");
+    CHECK(out_is("1000E-3\nDC\n1\n"), "channel queries: %.*s", (int)out_len, out_buf);
+    run(":WAV:SOUR CHAN2\n:WAV:SOUR?\n");
+    CHECK(out_is("CHAN2\n"), "wave source: %.*s", (int)out_len, out_buf);
+    run(":WAV:DATA?\n");
+    CHECK(out_len == 6 + 2048 + 1 && memcmp(out_buf, "#42048", 6) == 0 && out_buf[6 + 16] == 2, "wave data: %zu", out_len);
+    run(":WAV:SOUR CHAN1\n:WAV:PRE?\n");
+    CHECK(out_is("0,0,2048,1,800E-9,-819200E-9,0,37700E-6,0,128\n"), "preamble: %.*s", (int)out_len, out_buf);
+    run(":RUN\n");
+    CHECK(out_len == 0 && run_state == 1 && single_state == 0, "run is silent");
+    run(":SING\n");
+    CHECK(out_len == 0 && run_state == 1 && single_state == 1, "single");
+    run(":STOP\n");
+    CHECK(out_len == 0 && run_state == 0, "stop");
+    run(":SOUR:FUNC TRIANGLE\n:SOUR:FREQ 2.5E3\n:SOUR:VOLT 1.5\n:SOUR:DCYC 30\n:OUTP ON\n");
+    CHECK(out_len == 0 && gen.wave == 13 && gen.freq_hz == 2500 && gen.amp_tenths_v == 15 && gen.duty_percent == 30 && gen.running == 1,
+          "scpi gen set: w%d f%u a%d d%d r%d", gen.wave, gen.freq_hz, gen.amp_tenths_v, gen.duty_percent, gen.running);
+    run(":SOUR:FUNC?\n:SOUR:FREQ?\n:SOUR:VOLT?\n:OUTP?\n");
+    CHECK(out_is("TRIANGLE\n2500E0\n15E-1\n1\n"), "scpi gen get: %.*s", (int)out_len, out_buf);
+    run(":SOUR:FUNC 3\n:SOUR:FUNC?\n");
+    CHECK(out_is("HALF\n"), "scpi func by number: %.*s", (int)out_len, out_buf);
+    run(":SOUR:FREQ 5E6\n:SYST:ERR?\n:SYST:ERR?\n");
+    CHECK(out_is("-222,\"Data out of range\"\n0,\"No error\"\n"), "scpi range error: %.*s", (int)out_len, out_buf);
+    run(":BOGUS:CMD\n:SYST:ERR?\n");
+    CHECK(out_is("-113,\"Undefined header\"\n"), "scpi bogus: %.*s", (int)out_len, out_buf);
+    run(":DMM:READ?\n:DMM:UNIT?\n");
+    CHECK(out_is("4.985\nV\n"), "scpi dmm: %.*s", (int)out_len, out_buf);
 
     // port closed: nothing is parsed or answered
     connected = 0;

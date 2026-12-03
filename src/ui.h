@@ -60,3 +60,39 @@ typedef struct {
 void ui_remote_scope_cfg_get(ui_remote_cfg_t *out);
 // 0 = applied, 1 = not in oscilloscope mode, 2 = value out of range
 uint8_t ui_remote_scope_cfg_set(const int16_t v[UI_REMOTE_CFG_FIELDS]);
+
+// --- u10 ---
+// Увесь буфер захоплення (count відліків на канал, CH1/CH2 почергово) або 0, якщо кадру немає.
+// view_start/view_count - вікно, яке зараз видно на екрані; trig_index - відлік точки тригера.
+const uint8_t *ui_remote_scope_raw(uint16_t *count, uint16_t *view_start, uint16_t *view_count,
+                                   uint16_t *trig_index);
+uint32_t ui_remote_timebase_ns_per_div(void);
+
+// Вимірювання приладу (ті самі, що на екрані): напруги в мВ, частота в Гц. ok = 0, якщо немає.
+enum {
+    UI_REMOTE_MEAS_VPP,
+    UI_REMOTE_MEAS_VMAX,
+    UI_REMOTE_MEAS_VMIN,
+    UI_REMOTE_MEAS_VAVG,
+    UI_REMOTE_MEAS_VRMS,
+    UI_REMOTE_MEAS_FREQ,
+};
+int32_t ui_remote_measure(uint8_t ch, uint8_t what, uint8_t *ok);
+
+// Пуск/стоп осцилографа; single = 1 - один запуск (тригер SINGLE). 0 = виконано, 1 = не в осцилографі.
+uint8_t ui_remote_set_running(uint8_t run, uint8_t single);
+
+typedef struct {
+    uint8_t running;      // вихід увімкнено
+    uint8_t wave;         // номер форми (siggen.h), список - GEN:WAVES?
+    uint8_t wave_count;
+    uint8_t duty_percent; // 1..100
+    uint8_t amp_tenths_v; // 1..33 (0,1..3,3 В)
+    uint32_t freq_hz;     // 1..2000000
+} ui_remote_gen_t;
+
+void ui_remote_gen_get(ui_remote_gen_t *out);
+// 0 = застосовано, 1 = прилад у режимі мультиметра, 2 = значення поза межами
+uint8_t ui_remote_gen_set(const ui_remote_gen_t *in);
+uint8_t ui_remote_gen_wave_valid(uint8_t wave);
+const char *ui_remote_gen_wave_name(uint8_t wave);

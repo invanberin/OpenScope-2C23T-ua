@@ -34,6 +34,19 @@ void load_counter_init(void);
 uint32_t load_counter_read(void);
 uint32_t load_counter_elapsed(uint32_t start, uint32_t end);
 
+// Реальний час за кадрами USB SOF (хост шле їх рівно раз на 1 мс, поки прилад підключено).
+// board_loop_mark() викликається на початку кожного проходу головного циклу.
+typedef struct {
+    uint32_t cpu_khz;      // частота ядра, виміряна SysTick за 8 кадрів SOF (0 - SOF немає)
+    uint32_t delay1_us;    // реальна тривалість delay_ms(1), мкс
+    uint16_t loop_avg_x10; // середній прохід головного циклу з минулого запиту, 0,1 мс
+    uint16_t loop_max_ms;  // найдовший прохід, мс
+    uint32_t loops;        // кількість проходів у вимірі
+} board_timing_t;
+
+void board_loop_mark(void);
+void board_timing_measure(board_timing_t *out); // блокує ~15 мс; скидає статистику циклу
+
 void board_init(void);
 void power_key_exti_init(void);
 void power_key_irq_handler(void);

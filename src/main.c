@@ -195,6 +195,7 @@ int main(void) {
 
     while (1) {
         uint32_t active_start = load_counter_read();
+        board_loop_mark();
         if (dmm_poll()) {
             dmm_beep_service(0);
             ui_dmm_measurement_updated();
