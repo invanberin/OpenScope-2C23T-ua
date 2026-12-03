@@ -228,8 +228,10 @@ void fpga_init_once(void) {
     (void)fpga_hw4_bitbang_transfer_byte(0);
     gpio_clear(GPIOA_BASE, FPGA_HW4_SELECT_PIN);
     (void)fpga_hw4_bitbang_transfer_byte(0x3Bu);
+    fpga_bs_t bs;
+    fpga_bs_init(&bs);
     for (uint32_t i = 0; i < fpga_bitstream_len; ++i) {
-        (void)fpga_hw4_bitbang_transfer_byte(fpga_bitstream[i]);
+        (void)fpga_hw4_bitbang_transfer_byte(fpga_bs_next(&bs));
     }
     gpio_set(GPIOA_BASE, FPGA_HW4_SELECT_PIN);
 
@@ -406,8 +408,10 @@ void fpga_init_once(void) {
     gpio_set(GPIOC_BASE, 1u << 9);
     delay_ms(1);
 
+    fpga_bs_t bs;
+    fpga_bs_init(&bs);
     for (uint32_t i = 0; i < fpga_bitstream_len; ++i) {
-        spi3_write_raw(fpga_bitstream[i]);
+        spi3_write_raw(fpga_bs_next(&bs));
     }
     for (uint16_t i = 0; i < 200u; ++i) {
         spi3_write_raw(0);
