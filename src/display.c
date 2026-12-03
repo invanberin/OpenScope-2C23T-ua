@@ -589,12 +589,11 @@ void lcd_text_transparent(uint16_t x, uint16_t y, const char *text, uint16_t fg,
 
 void lcd_text_center(uint16_t x, uint16_t y, uint16_t w, const char *text, uint16_t fg, uint16_t bg, uint8_t scale) {
     uint16_t tw = lcd_text_width(text, scale);
-    if (i18n_language() != I18N_EN) {
-        // Українські тексти довші за англійські: зменшити масштаб, щоб вони влізли.
-        while (scale > 1u && (uint16_t)(tw + 4u) > w) {
-            --scale;
-            tw = lcd_text_width(text, scale);
-        }
+    // Текст довший за вікно (українські тексти, довгі імена файлів): зменшити масштаб, щоб він
+    // не виступав за межі вікна й не залишав сміття в проміжках між вікнами.
+    while (scale > 1u && (uint16_t)(tw + 4u) > w) {
+        --scale;
+        tw = lcd_text_width(text, scale);
     }
     uint16_t tx = tw >= w ? x : (uint16_t)(x + (w - tw) / 2u);
     lcd_text(tx, y, text, fg, bg, scale);

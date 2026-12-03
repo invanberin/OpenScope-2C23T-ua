@@ -37,7 +37,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1-u8"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u9"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -46,6 +46,9 @@
 #define SCOPE_V_POS_LIMIT 120
 #define SCOPE_X_DIVS 12u
 #define SCOPE_Y_DIVS 8u
+// Піксельний масштаб траси: amp/3 пікселя на поділку, тобто сітка 124 px (з рядком стану) або 190 px (без нього) / 8 поділок.
+#define SCOPE_TRACE_AMP_CHROME 47
+#define SCOPE_TRACE_AMP_FULL 71
 #define SCOPE_TIMEBASE_DEFAULT 4u
 #define SCOPE_AUTO_TIMEBASE_MAX 17u
 #define SCOPE_AUTO_HALFPERIOD_MIN 5u
@@ -426,6 +429,7 @@ static void ui_settings_copy(settings_state_t *dst, const settings_state_t *src)
     dst->scope_measure_param = src->scope_measure_param;
     dst->usb_mode = src->usb_mode;
     dst->language = src->language;
+    dst->scope_avg = src->scope_avg;
     dst->scope_measure_visible = src->scope_measure_visible;
     dst->scope_h_value_pos = src->scope_h_value_pos;
     dst->scope_h_value_timebase = src->scope_h_value_timebase;
@@ -486,11 +490,12 @@ enum {
     SCOPE_STUB_FRAME_MS = 90,
     DMM_FAST_RENDER_MS = 80,
     DMM_STATS_ZERO_RESET_SAMPLES = 8,
-    SETTINGS_ROW_COUNT = 8,
-    SETTINGS_SELECTABLE_COUNT = 7,
+    SETTINGS_ROW_COUNT = 9,
+    SETTINGS_SELECTABLE_COUNT = 8,
     SETTINGS_USB_ROW = 4,
     SETTINGS_LANG_ROW = 5,
-    SETTINGS_BOOT_EXPORT_ROW = 6,
+    SETTINGS_AVG_ROW = 6,
+    SETTINGS_BOOT_EXPORT_ROW = 7,
     USB_MODE_APPLY_DELAY_MS = 1200,
     SETTINGS_GRID_COLUMNS = 3,
     GEN_PREVIEW_CYCLES = 3,
@@ -700,12 +705,14 @@ static const uint8_t gen_wave_order[] = {
 };
 static const char *const gen_param_labels[] = {"WAVE", "FREQ", "DUTY", "AMP"};
 static const char *const menu_labels[] = {"MULTIMETER", "OSCILLOSCOPE", "SIGNAL GENERATOR", "SETTINGS"};
-static const char *const settings_row_labels[] = {"BEEP", "DISPLAY", "START", "SLEEP", "USB", "LANGUAGE", "BOOTLOADER", "INFO"};
+static const char *const settings_row_labels[] = {"BEEP", "DISPLAY", "START", "SLEEP", "USB", "LANGUAGE", "AVERAGE", "BOOTLOADER", "INFO"};
 static const char *const startup_labels[] = {"MENU", "DMM", "SCOPE", "GEN"};
 static const char *const beep_level_labels[] = {"OFF", "LOW", "MEDIUM", "HIGH", "MAX"};
 static const char *const brightness_level_labels[] = {"DIM", "LOW", "MEDIUM", "HIGH", "BRIGHT"};
 static const char *const sleep_labels[] = {"OFF", "10 MIN", "20 MIN", "30 MIN"};
 static const char *const usb_mode_labels[] = {"DISK+COM", "COM", "DISK"};
+static const char *const avg_labels[] = {"OFF", "4", "16", "64"};
+static const uint8_t avg_frames[SETTINGS_AVG_COUNT] = {0, 4, 16, 64};
 static const char *const language_labels[] = {"ENGLISH", "\xD0\xA3\xD0\x9A\xD0\xA0\xD0\x90\xD0\x87\xD0\x9D\xD0\xA1\xD0\xAC\xD0\x9A\xD0\x90"};
 static uint16_t usb_mode_apply_ms; // >0: режим USB змінено, перенумерація після паузи
 static const uint8_t beep_level_percent[SETTINGS_LEVEL_COUNT] = {0, 10, 50, 75, 100};
@@ -3102,21 +3109,21 @@ static void scope_cursor_store_time_from_raw(uint8_t idx) {
 }
 
 static int32_t scope_cursor_level_mv_from_raw(uint8_t raw) {
+    // 754/код мВ на відлік, 20000/754 = 26,5 відліку на поділку (як у траси та вимірювань).
     return scope_signed_round_div(((int32_t)128 - (int32_t)raw) *
-                                      (int32_t)scope_vdiv_mv() *
-                                      (int32_t)SCOPE_Y_DIVS,
-                                  255);
+                                      (int32_t)scope_vdiv_mv() * 754,
+                                  20000);
 }
 
 static uint8_t scope_cursor_y_from_level_mv(int32_t mv) {
-    int32_t full_scale = (int32_t)scope_vdiv_mv() * (int32_t)SCOPE_Y_DIVS;
+    int32_t per_div = (int32_t)scope_vdiv_mv();
     int32_t raw_delta;
     int32_t raw;
 
-    if (full_scale <= 0) {
+    if (per_div <= 0) {
         return 128;
     }
-    raw_delta = scope_signed_round_div(mv * 255, full_scale);
+    raw_delta = scope_signed_round_div(mv * 20000, per_div * 754);
     if (raw_delta < -127) {
         raw_delta = -127;
     } else if (raw_delta > 128) {
@@ -4607,6 +4614,70 @@ static void scope_copy_capture_samples(void) {
     }
 }
 
+// Усереднення кадрів: кадри вирівнюються за точкою тригера, накопичуються з вагою 1/N (Q8) і
+// зменшують шум приблизно в sqrt(N) разів. Працює лише для стабільного Y-T із тригером.
+// Старший байт акумулятора зберігається прямо в scope_samples (їх пишуть лише ця функція та
+// scope_copy_capture_samples), молодший (дробова частина) - у scope_avg_frac: так потрібно лише 4 КБ ОЗП.
+static uint8_t scope_avg_frac[SCOPE_SAMPLE_BYTES];
+static uint8_t scope_avg_count;
+static uint32_t scope_avg_sig;
+
+static uint8_t scope_average_frame(uint8_t trigger_found, uint16_t *trigger_offset) {
+    uint8_t n = avg_frames[ui_settings.scope_avg < SETTINGS_AVG_COUNT ? ui_settings.scope_avg : 0u];
+    uint16_t visible = scope_visible_sample_count();
+    uint16_t ref = (uint16_t)((SCOPE_SAMPLE_COUNT - visible) / 2u);
+    int32_t shift;
+    uint32_t sig;
+    uint8_t weight;
+
+    if (!n || !trigger_found || scope_auto_zero_active || scope_slow_roll_active() ||
+        ui.scope_display != SCOPE_DISPLAY_YT || visible >= SCOPE_SAMPLE_COUNT) {
+        scope_avg_count = 0;
+        return 0;
+    }
+    sig = ((uint32_t)scope_safe_timebase() << 24) ^
+          ((uint32_t)scope_vdiv_ch[0] << 20) ^ ((uint32_t)scope_vdiv_ch[1] << 16) ^
+          ((uint32_t)scope_probe_x10[0] << 15) ^ ((uint32_t)scope_probe_x10[1] << 14) ^
+          ((uint32_t)scope_coupling_dc[0] << 13) ^ ((uint32_t)scope_coupling_dc[1] << 12) ^
+          ((uint32_t)scope_ch_enabled[0] << 11) ^ ((uint32_t)scope_ch_enabled[1] << 10) ^
+          ((uint32_t)scope_trigger_screen_sample_pos() << 1) ^ ((uint32_t)n << 26) ^
+          ((uint32_t)scope_trigger_source_index() << 9);
+    if (sig != scope_avg_sig) {
+        scope_avg_sig = sig;
+        scope_avg_count = 0;
+    }
+    shift = (int32_t)*trigger_offset - (int32_t)ref;
+    weight = (uint8_t)(scope_avg_count + 1u);
+    for (uint16_t i = 0; i < SCOPE_SAMPLE_COUNT; ++i) {
+        int32_t j = (int32_t)i + shift;
+
+        if (j < 0) {
+            j = 0;
+        } else if (j >= (int32_t)SCOPE_SAMPLE_COUNT) {
+            j = SCOPE_SAMPLE_COUNT - 1;
+        }
+        for (uint8_t ch = 0; ch < 2u; ++ch) {
+            uint16_t k = (uint16_t)(i * 2u + ch);
+            int32_t v = (int32_t)scope_capture_samples[(uint16_t)(j * 2 + ch)] << 8;
+            int32_t a = v;
+
+            if (scope_avg_count) {
+                // Збережене значення зміщене на +128 (округлення), тому тут віднімається 128.
+                a = (int32_t)(((uint32_t)scope_samples[k] << 8) | scope_avg_frac[k]) - 128;
+                a += (v - a) / (int32_t)weight;
+            }
+            a += 128;
+            scope_samples[k] = (uint8_t)(a >> 8);
+            scope_avg_frac[k] = (uint8_t)a;
+        }
+    }
+    if (scope_avg_count < (uint8_t)(n - 1u)) {
+        ++scope_avg_count;
+    }
+    *trigger_offset = ref;
+    return 1;
+}
+
 static uint8_t scope_trigger_accepts_capture(uint8_t found) {
     if (scope_auto_zero_active) {
         return 1;
@@ -4753,7 +4824,9 @@ static uint8_t scope_poll_frame(void) {
     if (!scope_trigger_accepts_capture(trigger_found)) {
         return 0;
     }
-    scope_copy_capture_samples();
+    if (!scope_average_frame(trigger_found, &trigger_offset)) {
+        scope_copy_capture_samples();
+    }
 
     scope_frame_valid = 1;
     ++scope_frame_id;
@@ -4790,6 +4863,7 @@ static void scope_apply_settings_keep_frame(uint8_t keep_frame) {
     }
     scope_measure_hist_ready = 0;
     scope_measure_hist_pos = 0;
+    scope_avg_count = 0;
 #if SCOPE_UI_SAFE_STUB
     if (!keep_frame) {
         scope_trace_cache[0].valid = 0;
@@ -5052,7 +5126,7 @@ static void scope_format_delta_level(char out[14]) {
     uint8_t y0 = scope_cursor_y[0];
     uint8_t y1 = scope_cursor_y[1];
     uint8_t dy = y0 > y1 ? (uint8_t)(y0 - y1) : (uint8_t)(y1 - y0);
-    uint32_t mv = (uint32_t)dy * scope_vdiv_mv() * SCOPE_Y_DIVS / 255u;
+    uint32_t mv = ((uint32_t)dy * scope_vdiv_mv() * 754u + 10000u) / 20000u;
     char number[11];
     uint8_t n;
 
@@ -5788,7 +5862,7 @@ static void draw_scope_trigger_line(uint16_t gx, uint16_t gy, uint16_t gw, uint1
     int32_t mv = scope_raw_delta_mv(src, ui.scope_trigger_level);
     int16_t center;
     int16_t delta;
-    int16_t amp = ui.chrome_visible ? 48 : 64;
+    int16_t amp = ui.chrome_visible ? SCOPE_TRACE_AMP_CHROME : SCOPE_TRACE_AMP_FULL;
 
     if (ui.scope_display == SCOPE_DISPLAY_XY ||
         !scope_ch_enabled[src]) {
@@ -5796,7 +5870,8 @@ static void draw_scope_trigger_line(uint16_t gx, uint16_t gy, uint16_t gw, uint1
     }
     center = scope_channel_center(scope_channel_base_center_for(src), src);
     delta = (int16_t)ui.scope_trigger_level - 128;
-    y = (int16_t)(center - (delta * amp) / 96);
+    // Той самий масштаб, що й у траси: 754/код мВ на відлік, 20000/754 = 26,5 відліку на поділку.
+    y = (int16_t)(center - scope_signed_round_div((int32_t)delta * amp * 754, 60000));
     if (y < (int16_t)(gy + 1u)) {
         y = (int16_t)(gy + 1u);
     } else if (y > (int16_t)(gy + gh - 2u)) {
@@ -6238,8 +6313,8 @@ static void draw_scope_chrome_live(void) {
             } else {
                 draw_scope_afterglow_trace(0, plot_x0, plot_w, C_CH1);
                 draw_scope_afterglow_trace(1, plot_x0, plot_w, C_CH2);
-                draw_scope_trace(C_CH1, 0, plot_x0, ch1_center, 48, plot_w, gy, gh);
-                draw_scope_trace(C_CH2, 1, plot_x0, ch2_center, 48, plot_w, gy, gh);
+                draw_scope_trace(C_CH1, 0, plot_x0, ch1_center, SCOPE_TRACE_AMP_CHROME, plot_w, gy, gh);
+                draw_scope_trace(C_CH2, 1, plot_x0, ch2_center, SCOPE_TRACE_AMP_CHROME, plot_w, gy, gh);
             }
             draw_scope_channel_markers(gx, gy, gh, ch1_center, ch2_center, grid_bg);
         }
@@ -6392,8 +6467,8 @@ static void draw_scope_immersive(void) {
             } else {
                 draw_scope_afterglow_trace(0, plot_x0, plot_w, C_CH1);
                 draw_scope_afterglow_trace(1, plot_x0, plot_w, C_CH2);
-                draw_scope_trace(C_CH1, 0, plot_x0, ch1_center, 64, plot_w, gy, gh);
-                draw_scope_trace(C_CH2, 1, plot_x0, ch2_center, 64, plot_w, gy, gh);
+                draw_scope_trace(C_CH1, 0, plot_x0, ch1_center, SCOPE_TRACE_AMP_FULL, plot_w, gy, gh);
+                draw_scope_trace(C_CH2, 1, plot_x0, ch2_center, SCOPE_TRACE_AMP_FULL, plot_w, gy, gh);
             }
             if (scope_fft_src != 4u) {
                 ui_draw_math_waveform(gx, gy, gw, gh);
@@ -6736,7 +6811,25 @@ static void draw_gen_param_chip(uint16_t x, uint16_t y, uint16_t w, uint8_t para
         (void)shown_value;
         return;
     }
-    lcd_text_center(x, (uint16_t)(y + 13u), w, shown_value, fg, chip_bg, 2);
+    {
+        // Значення (наприклад, ім'я CSV-файлу або "NO FILE") обрізається так, щоб не виходити за вікно.
+        char clipped[16];
+        uint8_t n = 0;
+        uint8_t scale = 2;
+
+        while (shown_value[n] && n < sizeof(clipped) - 1u) {
+            clipped[n] = shown_value[n];
+            ++n;
+        }
+        clipped[n] = 0;
+        if (lcd_text_width(clipped, 2) + 4u > w) {
+            scale = 1;
+        }
+        while (n > 1u && lcd_text_width(clipped, scale) + 4u > w) {
+            clipped[--n] = 0;
+        }
+        lcd_text_center(x, (uint16_t)(y + (scale == 2u ? 13u : 17u)), w, clipped, fg, chip_bg, scale);
+    }
 }
 
 static void draw_gen_param_row(uint16_t x, uint16_t y) {
@@ -7179,6 +7272,9 @@ static const char *settings_value_text(uint8_t row, char out[12]) {
     if (row == SETTINGS_LANG_ROW) {
         return language_labels[ui_settings.language < SETTINGS_LANG_COUNT ? ui_settings.language : 0u];
     }
+    if (row == SETTINGS_AVG_ROW) {
+        return avg_labels[ui_settings.scope_avg < SETTINGS_AVG_COUNT ? ui_settings.scope_avg : 0u];
+    }
     if (row == SETTINGS_BOOT_EXPORT_ROW) {
         return "EXPORT";
     }
@@ -7246,6 +7342,20 @@ static void draw_settings_tile(uint8_t row, uint16_t x, uint16_t y, uint16_t w, 
     lcd_rect(x, y, w, 4, accent);
     lcd_text((uint16_t)(x + 8u), (uint16_t)(y + 8u), settings_row_labels[row], label_color, bg, 1);
     lcd_text_center(x, value_y, w, value_text, value_color, bg, value_scale);
+    if (row == SETTINGS_ROW_COUNT - 1u) {
+        // Напруга батареї (мВ) у плитці INFO: для звірки з мультиметром.
+        char mv[8];
+        uint16_t v = battery_millivolts();
+        uint8_t n = 0;
+        mv[n++] = (char)('0' + (v / 1000u) % 10u);
+        mv[n++] = (char)('0' + (v / 100u) % 10u);
+        mv[n++] = (char)('0' + (v / 10u) % 10u);
+        mv[n++] = (char)('0' + v % 10u);
+        mv[n++] = 'M';
+        mv[n++] = 'V';
+        mv[n] = 0;
+        lcd_text((uint16_t)(x + w - 8u - lcd_text_width(mv, 1)), (uint16_t)(y + 8u), mv, C_MUTED, bg, 1);
+    }
     if (selected) {
         lcd_rect((uint16_t)(x + 10u), (uint16_t)(y + h - 7u), (uint16_t)(w - 20u), 3, accent);
     }
@@ -9548,6 +9658,9 @@ static void settings_adjust_current(int8_t dir) {
     } else if (ui.settings_row == SETTINGS_LANG_ROW) {
         cycle_u8(&ui_settings.language, SETTINGS_LANG_COUNT, dir);
         i18n_set_language(ui_settings.language);
+    } else if (ui.settings_row == SETTINGS_AVG_ROW) {
+        cycle_u8(&ui_settings.scope_avg, SETTINGS_AVG_COUNT, dir);
+        scope_avg_count = 0;
     } else if (ui.settings_row == SETTINGS_USB_ROW) {
         cycle_u8(&ui_settings.usb_mode, SETTINGS_USB_COUNT, dir);
         usb_mode_apply_ms = USB_MODE_APPLY_DELAY_MS;

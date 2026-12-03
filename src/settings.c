@@ -90,6 +90,7 @@ static void settings_defaults(settings_state_t *settings) {
     settings->scope_measure_param = 0;
     settings->usb_mode = 0;
     settings->language = 0;
+    settings->scope_avg = 0;
     settings->scope_measure_visible = 1;
     settings->scope_h_value_pos = 0;
     settings->scope_h_value_timebase = SETTINGS_SCOPE_TIMEBASE_DEFAULT;
@@ -147,6 +148,7 @@ static void settings_copy(settings_state_t *dst, const settings_state_t *src) {
     dst->scope_measure_param = src->scope_measure_param;
     dst->usb_mode = src->usb_mode;
     dst->language = src->language;
+    dst->scope_avg = src->scope_avg;
     dst->scope_measure_visible = src->scope_measure_visible;
     dst->scope_h_value_pos = src->scope_h_value_pos;
     dst->scope_h_value_timebase = src->scope_h_value_timebase;
@@ -207,6 +209,7 @@ static uint8_t settings_equal(const settings_state_t *a, const settings_state_t 
         a->scope_measure_param != b->scope_measure_param ||
         a->usb_mode != b->usb_mode ||
         a->language != b->language ||
+        a->scope_avg != b->scope_avg ||
         a->scope_measure_visible != b->scope_measure_visible ||
         a->scope_h_value_pos != b->scope_h_value_pos ||
         a->scope_h_value_timebase != b->scope_h_value_timebase ||
@@ -301,6 +304,9 @@ static void settings_clamp(settings_state_t *settings) {
     }
     if (settings->language >= SETTINGS_LANG_COUNT) {
         settings->language = 0;
+    }
+    if (settings->scope_avg >= SETTINGS_AVG_COUNT) {
+        settings->scope_avg = 0;
     }
     if (settings->scope_measure_param >= SETTINGS_SCOPE_MEASURE_COUNT) {
         settings->scope_measure_param = 0;
@@ -554,6 +560,7 @@ static uint8_t settings_state_record_valid(uint32_t record, settings_state_t *se
         settings->scope_measure_param = (uint8_t)((payload >> 8) & 0x07u);
         settings->usb_mode = (uint8_t)((payload >> 11) & 0x03u); // older records: 0 = DISK+COM
         settings->language = (uint8_t)((payload >> 13) & 0x01u); // older records: 0 = EN
+        settings->scope_avg = (uint8_t)((payload >> 14) & 0x03u); // older records: 0 = OFF
     } else if (type == SETTINGS_STATE_SCOPE_CH0 || type == SETTINGS_STATE_SCOPE_CH1) {
         ch = type == SETTINGS_STATE_SCOPE_CH1 ? 1u : 0u;
         settings->scope_ch_enabled[ch] = (uint8_t)(payload & 0x01u);
@@ -644,7 +651,8 @@ static void settings_write_state_records(uint32_t *addr, const settings_state_t 
     payload = (uint16_t)((settings->scope_trigger_level & 0xFFu) |
                          ((settings->scope_measure_param & 0x07u) << 8) |
                          ((settings->usb_mode & 0x03u) << 11) |
-                         ((settings->language & 0x01u) << 13));
+                         ((settings->language & 0x01u) << 13) |
+                         ((settings->scope_avg & 0x03u) << 14));
     flash_program_word(*addr, settings_state_record(SETTINGS_STATE_SCOPE_TRIGGER, payload));
     *addr += 4u;
 

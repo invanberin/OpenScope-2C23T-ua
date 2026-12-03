@@ -60,9 +60,7 @@ void lcd_text_transparent(uint16_t x, uint16_t y, const char *t, uint16_t fg, ui
 }
 void lcd_text_center(uint16_t x, uint16_t y, uint16_t w, const char *t, uint16_t fg, uint16_t bg, uint8_t s) {
     uint16_t tw = lcd_text_width(t, s);
-    if (i18n_language() != I18N_EN) {
-        while (s > 1u && (uint16_t)(tw + 4u) > w) { --s; tw = lcd_text_width(t, s); }
-    }
+    while (s > 1u && (uint16_t)(tw + 4u) > w) { --s; tw = lcd_text_width(t, s); }
     lcd_text(tw >= w ? x : (uint16_t)(x + (w - tw) / 2u), y, t, fg, bg, s);
 }
 const uint16_t *lcd_framebuffer(void) { return fb; }

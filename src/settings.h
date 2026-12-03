@@ -11,6 +11,7 @@ enum {
     SETTINGS_LEVEL_COUNT = 5,
     SETTINGS_SLEEP_COUNT = 4,
     SETTINGS_LANG_COUNT = 2, // 0 = EN, 1 = UK
+    SETTINGS_AVG_COUNT = 4,  // усереднення кадрів осцилографа: 0 = вимк, 1 = 4, 2 = 16, 3 = 64
     SETTINGS_USB_COUNT = 3, // 0 = DISK+COM, 1 = COM only, 2 = DISK only
     SETTINGS_SCOPE_CHANNEL_COUNT = 2,
     SETTINGS_SCOPE_RANGE_COUNT = 9,
@@ -46,6 +47,7 @@ typedef struct {
     uint8_t sleep_enabled;
     uint8_t usb_mode;
     uint8_t language;
+    uint8_t scope_avg;
     uint8_t scope_timebase;
     uint8_t scope_display;
     uint8_t scope_cursor_mode;
