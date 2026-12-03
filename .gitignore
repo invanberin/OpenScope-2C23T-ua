@@ -4,3 +4,6 @@ dist/
 *.elf
 *.map
 *.o
+build-zig-hw4/
+__pycache__/
+*.pyc
