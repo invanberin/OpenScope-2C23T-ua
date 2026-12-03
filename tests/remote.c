@@ -156,6 +156,11 @@ int main(void) {
     run("KEY F2_LONG\nKEY LEFT\n");
     CHECK(out_is("OK\nOK\n"), "two keys reply: %.*s", (int)out_len, out_buf);
     CHECK(remote_take_keys() == (KEY_F2_LONG | KEY_LEFT), "two keys mask");
+    run("KEY UP\nKEY DOWN\n");
+    CHECK(out_is("OK\nOK\n"), "up/down reply");
+    CHECK(remote_take_keys() == (KEY_DOWN | KEY_UP), "up/down mask");
+    run("KEY UP\n");
+    CHECK(remote_take_keys() == KEY_DOWN, "UP from PC = physical up = KEY_DOWN");
     run("KEY POWER\n");
     CHECK(out_is("ERR,UNKNOWN_KEY\n"), "power key must not be injectable");
     CHECK(remote_take_keys() == 0, "no key from rejected command");

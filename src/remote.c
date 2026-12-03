@@ -28,7 +28,8 @@ typedef struct {
 static const remote_key_t remote_keys[] = {
     {"MOVE", KEY_MOVE},   {"F2", KEY_F2},       {"F3", KEY_F3},     {"F4", KEY_F4},
     {"AUTO", KEY_AUTO},   {"MENU", KEY_MENU},   {"LEFT", KEY_LEFT}, {"RIGHT", KEY_RIGHT},
-    {"UP", KEY_UP},       {"DOWN", KEY_DOWN},   {"OK", KEY_OK},     {"CH1", KEY_CH1},
+    // Кнопки з ПК називаються за фізичними кнопками приладу: на HW V0.4 фізична ВГОРУ = KEY_DOWN.
+    {"UP", KEY_DOWN},     {"DOWN", KEY_UP},     {"OK", KEY_OK},     {"CH1", KEY_CH1},
     {"CH2", KEY_CH2},     {"SAVE", KEY_SAVE},
     {"MOVE_LONG", KEY_MOVE_LONG}, {"F2_LONG", KEY_F2_LONG}, {"F3_LONG", KEY_F3_LONG},
     {"F4_LONG", KEY_F4_LONG},     {"AUTO_LONG", KEY_AUTO_LONG},

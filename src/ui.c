@@ -38,7 +38,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1-u12"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u13"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -9919,17 +9919,20 @@ static void ui_handle_menu_keys(uint32_t events) {
         ui_render();
         return;
     }
+    // KEY_UP - фізична кнопка ВНИЗ (див. board.h). У сітці з двох рядів (upstream) «вгору» і «вниз»
+    // ведуть в один і той самий ряд, тому перестановку не було видно; з трьома рядами вона давала
+    // «перескоки» (З5).
     if (events & KEY_UP) {
         uint8_t old = ui.settings_row;
-        settings_move_vertical(-1);
-        dlog(DLOG_SETTINGS_NAV, (3u << 16) | ((uint32_t)old << 8) | ui.settings_row);
+        settings_move_vertical(1);
+        dlog(DLOG_SETTINGS_NAV, (4u << 16) | ((uint32_t)old << 8) | ui.settings_row);
         ui_render();
         return;
     }
     if (events & KEY_DOWN) {
         uint8_t old = ui.settings_row;
-        settings_move_vertical(1);
-        dlog(DLOG_SETTINGS_NAV, (4u << 16) | ((uint32_t)old << 8) | ui.settings_row);
+        settings_move_vertical(-1);
+        dlog(DLOG_SETTINGS_NAV, (3u << 16) | ((uint32_t)old << 8) | ui.settings_row);
         ui_render();
         return;
     }
