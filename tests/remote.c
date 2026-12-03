@@ -249,6 +249,8 @@ int main(void) {
     CHECK(out_is("-340E-3\n"), "meas vmin long form: %.*s", (int)out_len, out_buf);
     run("MEAS:FREQ? CHANNEL1\n");
     CHECK(out_is("1000E0\n"), "meas freq: %.*s", (int)out_len, out_buf);
+    run(":MEAS:VAVG? CHAN1\n:MEAS:VAV?\n");
+    CHECK(out_is("680E-3\n680E-3\n"), "meas vavg alias: %.*s", (int)out_len, out_buf);
     run(":MEAS:VPP? CHAN2\n");
     CHECK(out_is("9.9E37\n"), "meas missing: %.*s", (int)out_len, out_buf);
     run(":TIM:SCAL?\n");

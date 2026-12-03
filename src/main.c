@@ -193,8 +193,20 @@ int main(void) {
     load_counter_init();
     ui_beep_ms = STARTUP_BEEP_MS;
 
+    // u11: таймери отримують реальний час проходу циклу, а не умовні 20 мс (З7).
+    uint32_t loop_last_ms = board_millis();
+    uint32_t tick_pending_ms = 0;
+
     while (1) {
         uint32_t active_start = load_counter_read();
+        uint32_t loop_now_ms = board_millis();
+        uint32_t loop_ms = loop_now_ms - loop_last_ms;
+
+        loop_last_ms = loop_now_ms;
+        if (loop_ms > 500u) {
+            loop_ms = 500u; // після довгих блокувальних операцій (оновлення прошивки тощо)
+        }
+        tick_pending_ms += loop_ms;
         board_loop_mark();
         if (dmm_poll()) {
             dmm_beep_service(0);
@@ -216,7 +228,8 @@ int main(void) {
             }
             dmm_beep_service(0);
         } else {
-            ui_tick(20);
+            ui_tick(tick_pending_ms ? tick_pending_ms : 1u);
+            tick_pending_ms = 0;
         }
         if (ui_auto_sleep_due()) {
             shutdown_now(0);
@@ -231,9 +244,9 @@ int main(void) {
             delay_ms(1);
             dmm_beep_service(1);
         }
-        dmm_tick(20);
-        if (input_settle_ms > 20u) {
-            input_settle_ms = (uint16_t)(input_settle_ms - 20u);
+        dmm_tick(loop_ms);
+        if (input_settle_ms > loop_ms) {
+            input_settle_ms = (uint16_t)(input_settle_ms - loop_ms);
         } else {
             input_settle_ms = 0;
         }

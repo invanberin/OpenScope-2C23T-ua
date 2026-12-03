@@ -29,6 +29,9 @@ enum {
 };
 
 void delay_ms(uint32_t ms);
+// Реальний час (u11): мілісекунди від старту та такти ядра (лічильник DWT, 192 МГц).
+uint32_t board_millis(void);
+uint32_t board_cycles(void);
 void gpio_config_mask(uint32_t base, uint16_t mask, uint8_t cfg);
 void load_counter_init(void);
 uint32_t load_counter_read(void);

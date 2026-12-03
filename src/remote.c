@@ -741,6 +741,9 @@ static void scpi_measure(const char *p) {
             break;
         }
     }
+    if (what == 0xFFu && scpi_word(&p, "VAVG")) {
+        what = UI_REMOTE_MEAS_VAVG; // як у Rigol (З10)
+    }
     if (what == 0xFFu || *p != '?') {
         scpi_fail(-113);
         return;

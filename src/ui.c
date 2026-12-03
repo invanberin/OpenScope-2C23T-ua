@@ -37,7 +37,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1-u10"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u11"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -1102,7 +1102,7 @@ static void draw_all_active_status_icons(uint16_t start_x, uint16_t y, uint16_t 
         }
     }
 
-    if (ui.mode == UI_MODE_SCOPE && scope_avg_indicator) {
+    if (ui.mode == UI_MODE_SCOPE && ui.overlay == UI_OVERLAY_NONE && scope_avg_indicator) {
         draw_header_icon(current_x, y, "AVG", scope_avg_indicator == 1u ? C_SCOPE : C_WARN, bg);
         current_x -= 30u;
     }
@@ -4629,6 +4629,14 @@ static void scope_copy_capture_samples(void) {
 static uint8_t scope_avg_frac[SCOPE_SAMPLE_BYTES];
 static uint8_t scope_avg_count;
 static uint32_t scope_avg_sig;
+static uint32_t scope_avg_hit_ms; // коли востаннє був кадр із тригером (board_millis)
+
+// u11: скільки чекати тригер, не скидаючи накопичене (З8). Раніше кожен кадр без тригера
+// скидав усереднення, і в AUTO з тригером «на межі» воно постійно починалося заново.
+#define SCOPE_AVG_HOLD_MS 500u
+
+// Повертає 1 - кадр додано до усереднення, 2 - кадр без тригера пропущено, а показується
+// накопичене раніше, 0 - усереднення не діє (показати сирий кадр).
 
 static uint8_t scope_average_frame(uint8_t trigger_found, uint16_t *trigger_offset) {
     uint8_t n = avg_frames[ui_settings.scope_avg < SETTINGS_AVG_COUNT ? ui_settings.scope_avg : 0u];
@@ -4638,11 +4646,20 @@ static uint8_t scope_average_frame(uint8_t trigger_found, uint16_t *trigger_offs
     uint32_t sig;
     uint8_t weight;
 
-    if (!n || !trigger_found || scope_auto_zero_active || scope_slow_roll_active() ||
+    if (!n || scope_auto_zero_active || scope_slow_roll_active() ||
         ui.scope_display != SCOPE_DISPLAY_YT || visible >= SCOPE_SAMPLE_COUNT) {
         scope_avg_count = 0;
         return 0;
     }
+    if (!trigger_found) {
+        if (scope_avg_count && (uint32_t)(board_millis() - scope_avg_hit_ms) < SCOPE_AVG_HOLD_MS) {
+            *trigger_offset = ref;
+            return 2;
+        }
+        scope_avg_count = 0;
+        return 0;
+    }
+    scope_avg_hit_ms = board_millis();
     sig = ((uint32_t)scope_safe_timebase() << 24) ^
           ((uint32_t)scope_vdiv_ch[0] << 20) ^ ((uint32_t)scope_vdiv_ch[1] << 16) ^
           ((uint32_t)scope_probe_x10[0] << 15) ^ ((uint32_t)scope_probe_x10[1] << 14) ^
@@ -4836,7 +4853,7 @@ static uint8_t scope_poll_frame(void) {
         uint8_t averaged = scope_average_frame(trigger_found, &trigger_offset);
         uint8_t indicator = ui_settings.scope_avg ? (averaged ? 1u : 2u) : 0u;
 
-        if (!averaged) {
+        if (averaged == 0u) {
             scope_copy_capture_samples();
         }
         if (indicator != scope_avg_indicator) {
@@ -9678,6 +9695,7 @@ static void settings_adjust_current(int8_t dir) {
     } else if (ui.settings_row == SETTINGS_AVG_ROW) {
         cycle_u8(&ui_settings.scope_avg, SETTINGS_AVG_COUNT, dir);
         scope_avg_count = 0;
+        scope_avg_indicator = 0; // значок СЕР перерахується з першим кадром (З9)
     } else if (ui.settings_row == SETTINGS_USB_ROW) {
         cycle_u8(&ui_settings.usb_mode, SETTINGS_USB_COUNT, dir);
         usb_mode_apply_ms = USB_MODE_APPLY_DELAY_MS;

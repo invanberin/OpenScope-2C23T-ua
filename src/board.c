@@ -43,12 +43,76 @@ static volatile uint8_t g_dmm_beep_irq_full;
 static volatile uint8_t g_dmm_beep_edge_seen;
 static volatile uint8_t g_power_off_requested;
 
+// --- реальний час ------------------------------------------------------------
+// Частоту ядра задає завантажувач; виміряно 192,0 МГц за кадрами USB SOF (DIAG?, u10).
+// Час рахує лічильник тактів DWT (32 біти, переповнюється раз на ~22 с). Старий delay_ms був
+// порожнім циклом на 12000 ітерацій і тривав 750 мкс замість 1 мс, а з ним поспішали всі
+// «20-мс» таймери прошивки (З7 у КАРТА_ТЕСТІВ.txt).
+#define BOARD_CPU_HZ 192000000u
+#define CYCLES_PER_MS (BOARD_CPU_HZ / 1000u)
+#define CORE_DEMCR REG32(0xE000EDFCu)
+#define DWT_CTRL REG32(0xE0001000u)
+#define DWT_CYCCNT REG32(0xE0001004u)
+
+static uint8_t cycle_counter_state; // 0 - ще не вмикали, 1 - працює, 2 - не працює (запасний шлях)
+
+static uint8_t cycle_counter_ready(void) {
+    if (!cycle_counter_state) {
+        uint32_t t0;
+
+        CORE_DEMCR |= 1u << 24; // TRCENA
+        DWT_CYCCNT = 0;
+        DWT_CTRL |= 1u;         // CYCCNTENA
+        t0 = DWT_CYCCNT;
+        for (volatile uint32_t i = 0; i < 100u; ++i) {
+        }
+        cycle_counter_state = DWT_CYCCNT != t0 ? 1u : 2u;
+    }
+    return cycle_counter_state == 1u;
+}
+
+uint32_t board_cycles(void) {
+    return cycle_counter_ready() ? DWT_CYCCNT : 0u;
+}
+
 void delay_ms(uint32_t ms) {
+    if (!cycle_counter_ready()) {
+        while (ms--) {
+            for (volatile uint32_t i = 0; i < 16000u; ++i) { // ~1 мс на 192 МГц (12000 давали 750 мкс)
+                __asm__ volatile("nop");
+            }
+        }
+        return;
+    }
     while (ms--) {
-        for (volatile uint32_t i = 0; i < 12000u; ++i) {
-            __asm__ volatile("nop");
+        uint32_t t0 = DWT_CYCCNT;
+
+        while ((uint32_t)(DWT_CYCCNT - t0) < CYCLES_PER_MS) {
         }
     }
+}
+
+uint32_t board_millis(void) {
+    static uint32_t last;
+    static uint32_t frac;
+    static uint32_t ms;
+    uint32_t now;
+
+    if (!cycle_counter_ready()) {
+        // запасний шлях: SysTick (24 біти, ~87 мс), викликати частіше
+        static uint32_t last_tick;
+        uint32_t tick = load_counter_read();
+
+        frac += load_counter_elapsed(last_tick, tick);
+        last_tick = tick;
+    } else {
+        now = DWT_CYCCNT;
+        frac += now - last;
+        last = now;
+    }
+    ms += frac / CYCLES_PER_MS;
+    frac %= CYCLES_PER_MS;
+    return ms;
 }
 
 static void gpio_config_nibble(uint32_t base, uint8_t pin, uint8_t cfg) {
@@ -530,26 +594,38 @@ uint32_t input_read_keys(void) {
     return keys;
 }
 
+// Реальний час між двома опитуваннями кнопок, мс (оновлює input_pressed_events).
+static uint16_t input_dt_ms = 20;
+
+// Захист від брязкоту окремо для кожної кнопки і в мілісекундах: натискання приймається після
+// PRESS_STABLE_MS, а відпускання - лише після RELEASE_STABLE_MS безперервного розмикання. Тугі
+// кнопки 2C23T під час натискання на мить розмикаються; раніше захист був «2 опитування» (у меню
+// ~30 мс), і це розмикання ставало другим натисканням (перескоки пунктів, З5).
 static uint32_t input_debounced_keys(void) {
     enum {
-        DEBOUNCE_STABLE_POLLS = 2,
+        PRESS_STABLE_MS = 30,
+        RELEASE_STABLE_MS = 80,
     };
     static uint32_t stable_keys;
-    static uint32_t candidate_keys;
-    static uint8_t stable_count;
+    static uint8_t change_ms[sizeof(key_pins) / sizeof(key_pins[0])];
     uint32_t raw = input_read_keys();
 
-    if (raw == candidate_keys) {
-        if (stable_count < DEBOUNCE_STABLE_POLLS) {
-            ++stable_count;
-        }
-    } else {
-        candidate_keys = raw;
-        stable_count = 0;
-    }
+    for (uint8_t i = 0; i < sizeof(key_pins) / sizeof(key_pins[0]); ++i) {
+        uint32_t key = key_pins[i].key;
+        uint8_t want = (raw & key) ? 1u : 0u;
+        uint8_t have = (stable_keys & key) ? 1u : 0u;
+        uint16_t t;
 
-    if (stable_count >= DEBOUNCE_STABLE_POLLS) {
-        stable_keys = candidate_keys;
+        if (want == have) {
+            change_ms[i] = 0;
+            continue;
+        }
+        t = (uint16_t)(change_ms[i] + input_dt_ms);
+        change_ms[i] = t > 255u ? 255u : (uint8_t)t;
+        if (t >= (want ? PRESS_STABLE_MS : RELEASE_STABLE_MS)) {
+            stable_keys = want ? (stable_keys | key) : (stable_keys & ~key);
+            change_ms[i] = 0;
+        }
     }
     return stable_keys;
 }
@@ -560,7 +636,6 @@ static uint32_t input_repeat_event(uint32_t now,
                                    uint16_t *hold_ms,
                                    uint16_t *repeat_ms) {
     enum {
-        INPUT_POLL_MS = 20,
         REPEAT_START_MS = 360,
         REPEAT_FAST_MS = 900,
         REPEAT_SLOW_INTERVAL_MS = 120,
@@ -580,14 +655,14 @@ static uint32_t input_repeat_event(uint32_t now,
     }
 
     if (*hold_ms < 2000u) {
-        *hold_ms = (uint16_t)(*hold_ms + INPUT_POLL_MS);
+        *hold_ms = (uint16_t)(*hold_ms + input_dt_ms);
     }
     if (*hold_ms < REPEAT_START_MS) {
         return 0;
     }
 
     interval = *hold_ms >= REPEAT_FAST_MS ? REPEAT_FAST_INTERVAL_MS : REPEAT_SLOW_INTERVAL_MS;
-    *repeat_ms = (uint16_t)(*repeat_ms + INPUT_POLL_MS);
+    *repeat_ms = (uint16_t)(*repeat_ms + input_dt_ms);
     if (*repeat_ms >= interval) {
         *repeat_ms = 0;
         return key | KEY_REPEAT;
@@ -602,7 +677,6 @@ static uint32_t input_short_long_event(uint32_t now,
                                        uint16_t *hold_ms,
                                        uint8_t *long_sent) {
     enum {
-        INPUT_POLL_MS = 20,
         LONG_PRESS_MS = 700,
     };
 
@@ -614,7 +688,7 @@ static uint32_t input_short_long_event(uint32_t now,
         }
         if (!*long_sent) {
             if (*hold_ms < LONG_PRESS_MS) {
-                *hold_ms = (uint16_t)(*hold_ms + INPUT_POLL_MS);
+                *hold_ms = (uint16_t)(*hold_ms + input_dt_ms);
             }
             if (*hold_ms >= LONG_PRESS_MS) {
                 *long_sent = 1;
@@ -667,6 +741,12 @@ uint32_t input_pressed_events(void) {
     static uint8_t save_long_sent;
     static uint16_t ch1_hold_ms;
     static uint8_t ch1_long_sent;
+    static uint32_t last_poll_ms;
+    uint32_t poll_ms = board_millis();
+    uint32_t dt = poll_ms - last_poll_ms;
+
+    last_poll_ms = poll_ms;
+    input_dt_ms = (uint16_t)(dt > 250u ? 250u : (dt ? dt : 1u));
     uint32_t now = input_debounced_keys();
     uint32_t events;
 
