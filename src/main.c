@@ -14,7 +14,6 @@
 
 #include <stdint.h>
 
-static uint16_t diode_beep_hold_ms;
 static uint16_t live_beep_hold_ms;
 static uint16_t live_beep_phase_ms;
 static uint16_t ui_beep_ms;
@@ -28,8 +27,22 @@ static uint32_t dmm_burst_edges;
 static uint32_t dmm_edges_seen;
 static uint8_t dmm_burst_active;
 static uint8_t dmm_contact_was;
+// u17: єдиний стан писку в режимах ДІОД / ПРОЗВОН (див. dmm_contact_beep)
+static uint8_t contact_beep_src;       // 0 тиша, DMM_BEEP_SRC_PC9 або DMM_BEEP_SRC_FRAME
+static uint8_t pc9_alive;              // від входу в режим був хоч один імпульс з PC9
+static uint32_t pc9_edges_base;        // лічильник фронтів PC9 на момент останньої перевірки
+static uint32_t pc9_last_ms;           // час останнього фронту PC9
+static uint32_t contact_beep_start_ms;
+static uint32_t contact_beep_end_ms;
 
-enum { DMM_BURST_GAP_MS = 150 };
+enum {
+    DMM_BURST_GAP_MS = 150,
+    // Мікросхема на прозвонці дає не безперервний сигнал, а пачки ~110 мс з паузами >= 340 мс (журнал u16,
+    // 2026-10-25). Тиша на PC9 коротша за цей час - той самий писк, а не новий.
+    DMM_BEEP_BRIDGE_MS = 450,
+    DMM_BEEP_SRC_PC9 = 1,
+    DMM_BEEP_SRC_FRAME = 2,
+};
 
 static uint32_t clamp16(uint32_t v) {
     return v > 0xFFFFu ? 0xFFFFu : v;
@@ -73,7 +86,6 @@ static void dmm_frame_log(void) {
 }
 
 enum {
-    DIODE_BEEP_HOLD_MS = 30,
     KEY_BEEP_MS = 28,
     SETTINGS_BEEP_PREVIEW_MS = 90,
     LIVE_BEEP_HOLD_MS = 450,
@@ -98,6 +110,53 @@ static void shutdown_now(uint8_t beep) {
     board_power_off();
 }
 
+static void contact_beep_reset(void) {
+    contact_beep_src = 0;
+    pc9_alive = 0;
+    pc9_edges_base = board_dmm_beep_edges();
+    pc9_last_ms = 0;
+}
+
+// u17: один писк на один контакт. Ведучий - вихід писку мікросхеми (PC9): поки його імпульси йдуть з
+// паузами не довшими за DMM_BEEP_BRIDGE_MS, зумер звучить безперервно. Розібраний кадр «є контакт» -
+// лише запасний шлях, коли від входу в режим з PC9 не прийшло жодного імпульсу; якщо писк уже йде,
+// друге джерело його не перезапускає. Початок і кінець писку пишуться в журнал разом із джерелом.
+static uint8_t dmm_contact_beep(uint8_t ready) {
+    uint32_t now = board_millis();
+    uint32_t edges = board_dmm_beep_edges();
+    uint8_t want = 0;
+
+    (void)board_dmm_beep_edge_seen();
+    if (edges != pc9_edges_base) {
+        pc9_edges_base = edges;
+        pc9_last_ms = board_dmm_beep_last_ms();
+        pc9_alive = 1;
+    }
+    if (board_dmm_beep_active()) {
+        pc9_last_ms = now;
+        pc9_alive = 1;
+    }
+    if (ready) {
+        if (pc9_alive) {
+            want = (uint8_t)(now - pc9_last_ms < DMM_BEEP_BRIDGE_MS);
+        } else {
+            want = dmm_diode_continuity_active();
+        }
+    }
+
+    if (want && !contact_beep_src) {
+        contact_beep_src = pc9_alive ? DMM_BEEP_SRC_PC9 : DMM_BEEP_SRC_FRAME;
+        contact_beep_start_ms = now;
+        dlog(DLOG_DMM, (6u << 20) | ((uint32_t)contact_beep_src << 16) |
+                           clamp16(contact_beep_end_ms ? now - contact_beep_end_ms : 0xFFFFu));
+    } else if (!want && contact_beep_src) {
+        contact_beep_end_ms = now;
+        dlog(DLOG_DMM, (7u << 20) | ((uint32_t)contact_beep_src << 16) | clamp16(now - contact_beep_start_ms));
+        contact_beep_src = 0;
+    }
+    return contact_beep_src ? 1u : 0u;
+}
+
 static void dmm_beep_service(uint8_t elapsed_ms) {
     uint8_t dmm_beep_seen;
     uint8_t buzzer_on = 0;
@@ -108,9 +167,9 @@ static void dmm_beep_service(uint8_t elapsed_ms) {
 
     if (diode_mode && !diode_beep_was_enabled) {
         diode_beep_ready = 0;
-        diode_beep_hold_ms = 0;
         board_dmm_beep_irq_arm(0);
         (void)board_dmm_beep_edge_seen();
+        contact_beep_reset();
     } else if (!diode_mode) {
         diode_beep_ready = 0;
     }
@@ -135,27 +194,12 @@ static void dmm_beep_service(uint8_t elapsed_ms) {
             diode_beep_ready = 1;
             (void)board_dmm_beep_edge_seen();
         }
-        if (diode_beep_ready) {
-            // u16: зумер вмикає переривання від виходу писку мікросхеми (PC9 на HW V0.4, як у заводській
-            // прошивці), без очікування кадру. Розібраний кадр «є контакт» - запасний шлях, якщо імпульсів немає.
-            board_dmm_beep_irq_arm(1);
-            dmm_beep_seen = (uint8_t)(board_dmm_beep_active() || board_dmm_beep_edge_seen() ||
-                                      dmm_diode_continuity_active());
-        } else {
-            board_dmm_beep_irq_arm(0);
-            (void)board_dmm_beep_edge_seen();
-            dmm_beep_seen = 0;
-        }
-        if (dmm_beep_seen) {
-            diode_beep_hold_ms = DIODE_BEEP_HOLD_MS;
-        } else if (diode_beep_hold_ms > elapsed_ms) {
-            diode_beep_hold_ms = (uint16_t)(diode_beep_hold_ms - elapsed_ms);
-        } else {
-            diode_beep_hold_ms = 0;
-        }
+        // Переривання від PC9 вмикає зумер одразу (як у заводській прошивці); вимикає - лише dmm_contact_beep,
+        // коли PC9 мовчить довше за DMM_BEEP_BRIDGE_MS, тож пачки імпульсів мікросхеми звучать як один писк.
+        board_dmm_beep_irq_arm(diode_beep_ready);
+        buzzer_on = dmm_contact_beep(diode_beep_ready);
         live_beep_hold_ms = 0;
         live_beep_phase_ms = 0;
-        buzzer_on = diode_beep_hold_ms ? 1u : 0u;
         force_full = 1;
     } else if (live_mode) {
         board_dmm_beep_irq_force_full(0);
@@ -181,12 +225,10 @@ static void dmm_beep_service(uint8_t elapsed_ms) {
         } else {
             live_beep_phase_ms = 0;
         }
-        diode_beep_hold_ms = 0;
         buzzer_on = (live_beep_hold_ms && live_beep_phase_ms < LIVE_BEEP_ON_MS) ? 1u : 0u;
         fixed_volume = LIVE_BEEP_VOLUME_PERCENT;
     } else {
         board_dmm_beep_irq_arm(0);
-        diode_beep_hold_ms = 0;
         live_beep_hold_ms = 0;
         live_beep_phase_ms = 0;
         (void)board_dmm_beep_edge_seen();
