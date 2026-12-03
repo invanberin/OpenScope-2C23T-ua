@@ -1,146 +1,107 @@
-# F2C23T Custom Firmware
+# OpenScope-2C23T-ua
 
-Custom firmware for the F2C23T handheld multimeter, oscilloscope, and signal generator.
+Community fork of [rosenrot00/OpenScope-2C23T](https://github.com/rosenrot00/OpenScope-2C23T) — open firmware
+for the **FNIRSI 2C23T** pocket oscilloscope / multimeter / signal generator — with fixes and additions for
+hardware revision **V0.4**, a Ukrainian user interface and a desktop client.
 
-The goal of this repository is to provide an open, improved firmware base for the device with a cleaner UI, better controls, USB storage support, screenshots, in-app firmware updates, and separate builds for the known hardware revisions.
+Українською: [README.uk.md](README.uk.md).
 
-This firmware is still under active development. Use it at your own risk.
+> ## ⚠ Warning
+> Flashing custom firmware can leave the instrument unusable. This software comes with **no warranty**
+> (see [LICENSE.md](LICENSE.md), GPL-3.0). You flash it at your own risk.
+> Only **HW V0.4** has been tested. Builds for other revisions are not provided and not guaranteed.
+> Never overwrite the bootloader (`0x08000000`–`0x08006FFF`); this firmware does not touch it.
 
-## Screenshots
+## Differences from upstream
 
-| | | |
+Based on upstream commit `7dcf996`. One commit per topic, see `git log`.
+
+| Area | Change | Verified on a device |
 |---|---|---|
-| <img src="https://github.com/user-attachments/assets/17989306-4eee-4da2-8fed-e7fec0660791" width="320"/> | <img src="https://github.com/user-attachments/assets/371b7de3-4b3e-49d5-ad8f-349b1c0e128d" width="320"/> | <img src="https://github.com/user-attachments/assets/eeacebf9-699b-4f2b-977f-c0a2f7650e51" width="320"/> |
-| <img src="https://github.com/user-attachments/assets/47e9052f-8960-4eac-9fb4-16ef131bd813" width="320"/> | <img src="https://github.com/user-attachments/assets/3981d5a3-6cb1-40ab-9c0e-28fe0b2cc03d" width="320"/> | <img src="https://github.com/user-attachments/assets/66c54716-2391-4c1f-9770-989d7f27e5eb" width="320"/> |
-| <img src="https://github.com/user-attachments/files/29745784/img_01.bmp" width="320"/> | <img src="https://github.com/user-attachments/files/29745786/img_02.bmp" width="320"/> | <img src="https://github.com/user-attachments/files/29925826/img_05.bmp" width="320"/> |
-| <img src="https://github.com/user-attachments/files/29925825/img_04.bmp" width="320"/> | | |
+| Display | White screen on HW V0.4 fixed (LCD reset timing, FPU enable) | yes |
+| Flash | FPGA bitstreams packed (zero runs), ~90 KB flash freed | yes |
+| Language | Ukrainian UI and Cyrillic font (Settings → LANGUAGE) | yes |
+| USB | Composite device: mass storage + virtual COM port; Settings → USB: DISK+COM / COM / DISK | yes (DISK+COM shows USB errors, see below) |
+| PC protocol | Text commands over COM: screen, scope config and data, DMM, keys, diagnostics ([docs/PROTOCOL.md](docs/PROTOCOL.md)) | yes |
+| PC protocol | Full 2048-sample buffer, generator control, SCPI subset, event log, version and settings readout | yes |
+| Keys | UP/DOWN swapped on HW V0.4 fixed in the settings grid and in remote key names | yes |
+| Timing | Real time from the DWT cycle counter (old `delay_ms(1)` was ~750 µs); per-key debounce in ms | yes |
+| Scope | Averaging OFF/4/16/64 with status icon, trigger level line in mV, 26.5 counts/div scale | yes (no probes yet) |
+| Calibration | Zero offset auto-calibration of all ranges, table read/write over USB | yes (zero only; scale not yet) |
+| Multimeter | Continuity mode (CONT); beep driven by the meter IC output on PC9 | u16: yes, but beeps twice |
+| Multimeter | One beep per contact | **u17: not tested on a device** |
+| Diagnostics | Event log in RAM (`LOG?`), CPU clock and loop timing (`DIAG?`) | yes |
 
+## Hardware
 
-## What This Adds
+Only **FNIRSI 2C23T HW V0.4** (FPGA Gowin, firmware starts at `0x08007000`). How to tell: the stock firmware
+for this revision is 2.1.0 ("GW"). Notes on pins and behaviour: [docs/HARDWARE.md](docs/HARDWARE.md).
 
-In addition to the stock multimeter, oscilloscope, and signal generator functions, this firmware adds:
+## Flashing (IAP)
 
-- **Extended signal-generator waveforms:** sine, square, triangle, sawtooth, half wave, full wave, noise, DC, positive/reverse step, exponential rise/fall, multi-audio, sinker pulse, Lorentz, and arbitrary CSV waveforms.
-- **True RMS oscilloscope measurement** based on captured samples instead of the simplified stock-style approximation.
-- **Oscilloscope Analytical / Math menu** opened by long-pressing `CH1`, with channel math, XY mode, trace hiding, FFT, and Bode plot tools.
-- **FFT spectrum view** with selectable window functions plus normal, averaging, and max-hold displays.
-- **Signal-generator sweep and FM menu** opened by long-pressing `CH1`, with linear/logarithmic sweeps and sine, triangle, or square frequency modulation.
-- **Arbitrary waveform playback from CSV files** stored on the device's USB drive. See the ready-to-use [sine](examples/sine.csv) and [action-potential](https://github.com/user-attachments/files/29925821/HH.csv) examples.
-- **Redesigned UI and control flow** for multimeter, oscilloscope, signal generator, menu, and settings screens.
-- **Improved oscilloscope controls** with channel menus, trigger setup, move/cursor/measurement menus, rolling display, and clearer scale/readout handling.
-- **Runtime USB mass storage** while the device is running.
-- **In-app firmware update** by copying a matching `F2C23T*.bin` file to the exposed USB storage.
-- **Screenshot capture** to the device storage.
-- **Read-only bootloader export** from Settings, with hardware-specific backups and CRC32 metadata.
-- **Configurable settings** for brightness, beep volume, sleep behavior, and startup screen.
-- **Separate release binaries** for old and newer hardware revisions.
+1. Switch the instrument off. Hold **MENU** and switch it on — a USB disk `FNIRSI IAP` appears.
+2. Copy `F2C23T-v2026.10.1-uNN-HW4.0-08007000.bin` from the release onto that disk.
+   On Linux, if the file manager refuses, use `cp <file> "/run/media/$USER/FNIRSI IAP/" && sync`.
+3. The screen lights for a second and the instrument switches off. Switch it on with the power key.
+4. Check Settings → INFO for the version.
 
-## FFT Spectrum
+Verify the download first: `sha256sum -c SHA256SUMS`.
 
-The oscilloscope includes an FFT spectrum view for inspecting the dominant frequency and harmonic content of the captured signal.
+## Going back to stock
 
-To open it:
+Flash the manufacturer's firmware the same way (IAP). This repository does **not** include stock firmware;
+get it from the manufacturer's website <https://www.fnirsi.com> (support / download section, 2C23T, the version for
+your hardware revision). The bootloader is not changed by either firmware.
 
-1. Open `Oscilloscope` from the main menu.
-2. Long-press `CH1` to open the `Analytical / Math` menu.
-3. Use the up/down arrow keys to move through the menu items.
-4. Use the left/right arrow keys to change the selected item.
-5. Set `FFT MODE` to `CH1 ENABLED` or `CH2 ENABLED`.
-6. Press the center `OK/HOLD` button or `MENU` to close the menu.
-
-Use the regular oscilloscope channel, voltage/div, and time/div controls to adjust the captured signal before viewing the spectrum.
-
-Screenshots of the FFT view can be added here.
-
-## Signal Generator Sweep and FM
-
-Long-press `CH1` while the signal generator is open to access the `Sweep and Modulation` menu. It provides linear and logarithmic frequency sweeps as well as sine, triangle, and square frequency modulation.
-
-Use the up/down arrow keys to select a setting and the left/right arrow keys to change it. Press the center `OK/HOLD` button or `MENU` to close the menu.
-
-## Arbitrary CSV Waveforms
-
-The signal generator can load custom single-period waveforms from CSV files stored in the root directory of the device's USB drive. Directly usable examples are available for a [sine wave](examples/sine.csv) and a 1,024-point [action potential](https://github.com/user-attachments/files/29925821/HH.csv).
-
-CSV requirements:
-
-- One to 2,048 integer samples representing one complete waveform period.
-- Sample values from `0` (minimum output) to `255` (maximum output).
-- One value per line is recommended; commas and other non-numeric separators are also accepted.
-- Use a short filename with no more than eight characters before `.csv`, for example `sine.csv`.
-- Store no more than eight waveform CSV files in the root directory.
-
-After copying the file, select `ARBITRARY` as the generator waveform. The frequency field becomes the CSV file selector; use the up/down arrow keys to choose a file. The firmware interpolates the supplied samples across the FPGA's 2,048-sample waveform buffer.
-
-## Build
-
-The default build targets devices older than HW4.0:
+## Building
 
 ```sh
-make
+pip install ziglang==0.13.0
+tools/build_hw4.sh            # -> build-zig-hw4/F2C23T-<version>-HW4.0-08007000.bin
 ```
 
-Release builds create both hardware targets:
+The commit history builds reproducibly: the tip of `main` gives exactly the released u17 image
+(MD5 `5fae09112a96ebc6c45ef39aeec2a45f`). Host tests: `tests/remote.c`, `tests/debuglog.c`,
+`tests/contact_beep.c` (build commands in each file or in `tools/build_hw4.sh`'s style with `zig cc`).
+
+## Desktop client
+
+`pc-client/` — Python 3 + PyQt6 (Windows and Linux).
 
 ```sh
-make release
+cd pc-client
+pip install -r requirements.txt
+python openscope_gui.py
 ```
 
-Output files:
+Set Settings → USB on the instrument to `COM` (recommended) or `DISK+COM`. The port is found
+automatically by its USB ID `2E3C:5722`. Tabs: oscilloscope (full buffer, CSV, PNG, PulseView `.sr`
+export), measurement recipes, multimeter with graph and CSV recording, generator, screen mirror with
+virtual keys, device event log.
 
-- `dist/F2C23T-v2026.10.1-08008000.bin`
-- `dist/F2C23T-v2026.10.1-HW4.0-08007000.bin`
+Scripts: `autotest.py` (tests without probes, the GUI must be closed), `calibrate_zero.py` (zero
+calibration with backup and verification), `probe_tests.py` (semi-automatic tests with probes),
+`scpi_demo.py`. Simulator for development: `sim_device.py` (Linux pseudo-terminal).
 
-Run the host regression tests with Clang:
+## Known problems
 
-```sh
-make test
-```
+- USB mode DISK+COM shows periodic USB errors; use COM.
+- Battery percentage while charging reads too high.
+- The screen mirror on the PC lags by ~0.5 s.
+- The instrument draws every third sample without peak detection; fast signals can look slower.
+- On a 20 mV/div range with an **open** input the zero drifts by a few counts (probably the floating input).
+- A burst of interference appears on CH2 at the start of each capture.
+- After selecting a DMM mode from the PC the soft-key chips are not redrawn.
+- With the screen mirror running, a main-loop pass takes ~218 ms twice a second.
 
-These tests cover DMM decoding and UART framing, scope/FFT measurements, generator state transitions, both FPGA timing transports, bootloader read protection, and FAT backup export with mocked hardware and address/undefined-behavior sanitizers. They do not replace testing on a device.
+## Not verified on a device
 
-## Bootloader Backup
+- Anything that needs probes and a real signal: volt scale on each range, x10 probes, edge triggering,
+  generator amplitude, recipes on a real DC-DC converter.
+- u17 (single continuity beep) as a whole.
+- Hardware revisions other than V0.4.
 
-Open `Settings`, select `BOOTLOADER / EXPORT`, and press `PLAY/OK`. If USB is connected to a computer, safely eject the drive before confirming with `PLAY/OK` again; the cable can stay connected. `MENU` cancels the confirmation. The drive temporarily disconnects during export and reconnects afterwards. Ejecting avoids pending host filesystem writes; no computer or USB connection is required to create the backup.
+## License
 
-The export creates two files in the drive's root directory:
-
-- Older hardware: `boot_old.bin` (32 KiB) and `boot_old.txt`.
-- HW4.0: `boot_hw4.bin` (28 KiB) and `boot_hw4.txt`.
-
-The `.bin` contains the internal flash from `0x08000000` up to, but not including, the application start address. The `.txt` records the build target, firmware version, address, size, and CRC32 checksum. Data is read back and verified before the files are published. Exporting again replaces the existing `.bin` and `.txt` backups under the same filenames.
-
-This function never erases or programs the MCU's internal flash and never changes protection settings. It refuses protected regions or invalid bootloader vectors. It exports the bootloader currently present on the device, not the immutable MCU ROM DFU loader, and does not restore or repair it. Verification checks the copy, not the correctness of the bootloader. Use a working donor with the same hardware revision for recovery; do not flash an older-hardware bootloader onto HW4.0 without checking compatibility.
-
-## Installation
-
-Download the correct `.bin` file from the release assets:
-
-- Use `F2C23T-v2026.10.1-08008000.bin` if your device did **not** already have firmware `2.1.0` installed.
-- Use `F2C23T-v2026.10.1-HW4.0-08007000.bin` if your device already came with, or was already running, firmware `2.1.0`.
-
-To flash the firmware with the built-in bootloader:
-
-1. Turn the device off.
-2. Hold the `MENU` button.
-3. While holding `MENU`, press the power button.
-4. Connect the device to your computer by USB.
-5. A USB drive should appear.
-6. Copy the selected `.bin` file to that drive.
-7. Wait until the copy has finished and the device has flashed the firmware.
-8. Restart the device.
-
-The bootloader is not modified by this firmware. If the application firmware does not boot, you should still be able to enter bootloader mode again with `MENU` + power and flash another firmware file. In normal use this means there is no permanent brick risk from flashing the application firmware.
-
-## Hardware Versions
-
-There are at least two hardware variants:
-
-- `<HW4.0`: older hardware, app start at `0x08008000`, old FPGA transport.
-- `HW4.0`: newer hardware, app start at `0x08007000`, newer FPGA bitstream and GPIOC parallel FPGA transport.
-
-The older hardware build is the primary tested target at the moment. The newer HW4.0 build exists, but still needs real-device testing to confirm that oscilloscope, signal generator, multimeter, storage, and firmware update behavior all work correctly.
-
-## Project Status
-
-The firmware already covers the core workflows, but there are certainly still things that can be improved, cleaned up, optimized, or made more accurate. Contributions, testing feedback, and hardware-specific findings are welcome.
+GPL-3.0, same as upstream ([LICENSE.md](LICENSE.md)). The FPGA bitstreams in `src/fpga_bitstream*.c` come
+from upstream; their origin and license are not stated there (see the notes in this fork's release text).
