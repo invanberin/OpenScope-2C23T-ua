@@ -14,18 +14,20 @@ hardware revision **V0.4**, a Ukrainian user interface and a desktop client.
 
 ## Differences from upstream
 
-Based on upstream commit `7dcf996`. One commit per topic, see `git log`.
+Based on upstream commit `7dcf996` (2026-10-04). **All comparisons below refer to upstream at that commit.**
+Upstream has changed a lot since then (151 commits up to `9f5b00f`, release v2026.12.3 of 2026-12-03); where
+upstream has since fixed the same problem, the table says so. One commit per topic, see `git log`.
 
 | Area | Change | Verified on a device |
 |---|---|---|
-| Display | White screen on HW V0.4 fixed (LCD reset timing, FPU enable) | yes |
+| Display | White screen on HW V0.4: LCD reset timing and FPU enable. Fixed in upstream since `aad9b85` (FPU, 2026-11-04) and `151d32d` (LCD reset, 2026-12-02); here we are based on an older version | yes |
 | Flash | FPGA bitstreams packed (zero runs), ~90 KB flash freed | yes |
 | Language | Ukrainian UI and Cyrillic font (Settings → LANGUAGE) | yes |
-| USB | Composite device: mass storage + virtual COM port; Settings → USB: DISK+COM / COM / DISK | yes (DISK+COM shows USB errors, see below) |
+| USB | Composite device: mass storage + virtual COM port; Settings → USB: DISK+COM / COM / DISK. Upstream has its own USB CDC port since `1f1b2d8` (2026-11-05) with a different, telemetry-style protocol; the two protocols are not compatible | yes (DISK+COM shows USB errors, see below) |
 | PC protocol | Text commands over COM: screen, scope config and data, DMM, keys, diagnostics ([docs/PROTOCOL.md](docs/PROTOCOL.md)) | yes |
 | PC protocol | Full 2048-sample buffer, generator control, SCPI subset, event log, version and settings readout | yes |
 | Keys | UP/DOWN swapped on HW V0.4 fixed in the settings grid and in remote key names | yes |
-| Timing | Real time from the DWT cycle counter (old `delay_ms(1)` was ~750 µs); per-key debounce in ms | yes |
+| Timing | Real time from the DWT cycle counter (old `delay_ms(1)` was ~750 µs); per-key debounce in ms. Partly addressed in upstream since `a4b33b3` (2026-11-28: elapsed time from DWT and a hardware timer); there `delay_ms` on HW4.0 is still the busy loop | yes |
 | Scope | Averaging OFF/4/16/64 with status icon, trigger level line in mV, 26.5 counts/div scale | yes (no probes yet) |
 | Calibration | Zero offset auto-calibration of all ranges, table read/write over USB | yes (zero only; scale not yet) |
 | Multimeter | Continuity mode (CONT); beep driven by the meter IC output on PC9 | u16: yes, but beeps twice |
