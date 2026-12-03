@@ -67,6 +67,8 @@ void board_buzzer_set_percent(uint8_t on, uint8_t percent);
 void board_buzzer_set_volume(uint8_t percent);
 uint8_t board_dmm_beep_active(void);
 uint8_t board_dmm_beep_edge_seen(void);
+uint32_t board_dmm_beep_edges(void);    // u16: лічильник фронтів сигналу писку (PC9 на HW V0.4)
+uint32_t board_dmm_beep_last_ms(void);  // board_millis() останнього фронту
 void board_dmm_beep_irq_arm(uint8_t enabled);
 void board_dmm_beep_irq_force_full(uint8_t enabled);
 void battery_init(void);

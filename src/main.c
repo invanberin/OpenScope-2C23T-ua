@@ -20,6 +20,57 @@ static uint16_t live_beep_phase_ms;
 static uint16_t ui_beep_ms;
 static uint8_t diode_beep_ready;
 static uint8_t diode_beep_was_enabled;
+// u16: вимір затримки прозвонки для журналу (DLOG_DMM)
+static uint32_t dmm_frame_ms;
+static uint32_t dmm_burst_ms;
+static uint32_t dmm_burst_edge_ms;
+static uint32_t dmm_burst_edges;
+static uint32_t dmm_edges_seen;
+static uint8_t dmm_burst_active;
+static uint8_t dmm_contact_was;
+
+enum { DMM_BURST_GAP_MS = 150 };
+
+static uint32_t clamp16(uint32_t v) {
+    return v > 0xFFFFu ? 0xFFFFu : v;
+}
+
+// Пачки імпульсів писку від мікросхеми (PC9) - початок, кінець, кількість. Лише з головного циклу.
+static void dmm_beep_edges_log(void) {
+    uint32_t now = board_millis();
+    uint32_t edges = board_dmm_beep_edges();
+
+    if (edges != dmm_edges_seen) {
+        uint32_t last = board_dmm_beep_last_ms();
+        if (!dmm_burst_active) {
+            dmm_burst_active = 1;
+            dmm_burst_ms = last;
+            dmm_burst_edges = 0;
+            dlog(DLOG_DMM, (1u << 20) | clamp16(last - dmm_frame_ms));
+        }
+        dmm_burst_edges += edges - dmm_edges_seen;
+        dmm_burst_edge_ms = last;
+        dmm_edges_seen = edges;
+    } else if (dmm_burst_active && now - dmm_burst_edge_ms > DMM_BURST_GAP_MS) {
+        dmm_burst_active = 0;
+        dlog(DLOG_DMM, (4u << 20) | clamp16(dmm_burst_edge_ms - dmm_burst_ms));
+        dlog(DLOG_DMM, (5u << 20) | clamp16(dmm_burst_edges));
+    }
+}
+
+// Кожен кадр мікросхеми в режимі діода / прозвонки: інтервал і чи показує він контакт.
+static void dmm_frame_log(void) {
+    uint32_t now = board_millis();
+    uint8_t contact = dmm_diode_continuity_active();
+
+    dlog(DLOG_DMM, (3u << 20) | ((uint32_t)contact << 16) | clamp16(now - dmm_frame_ms));
+    dmm_frame_ms = now;
+    if (contact && !dmm_contact_was) {
+        uint32_t since = (dmm_burst_ms && now - dmm_burst_ms < 2000u) ? now - dmm_burst_ms : 0xFFFFu;
+        dlog(DLOG_DMM, (2u << 20) | clamp16(since));
+    }
+    dmm_contact_was = contact;
+}
 
 enum {
     DIODE_BEEP_HOLD_MS = 30,
@@ -78,19 +129,18 @@ static void dmm_beep_service(uint8_t elapsed_ms) {
     }
 
     if (diode_mode) {
+        dmm_beep_edges_log();
         board_dmm_beep_irq_force_full(1);
         if (!diode_beep_ready && dmm_reading_is_real()) {
             diode_beep_ready = 1;
             (void)board_dmm_beep_edge_seen();
         }
         if (diode_beep_ready) {
-#if HW_TARGET_HW40
-            board_dmm_beep_irq_arm(0);
-            dmm_beep_seen = dmm_diode_continuity_active();
-#else
+            // u16: зумер вмикає переривання від виходу писку мікросхеми (PC9 на HW V0.4, як у заводській
+            // прошивці), без очікування кадру. Розібраний кадр «є контакт» - запасний шлях, якщо імпульсів немає.
             board_dmm_beep_irq_arm(1);
-            dmm_beep_seen = (uint8_t)(board_dmm_beep_active() || board_dmm_beep_edge_seen());
-#endif
+            dmm_beep_seen = (uint8_t)(board_dmm_beep_active() || board_dmm_beep_edge_seen() ||
+                                      dmm_diode_continuity_active());
         } else {
             board_dmm_beep_irq_arm(0);
             (void)board_dmm_beep_edge_seen();
@@ -238,6 +288,9 @@ int main(void) {
         }
         board_loop_mark();
         if (dmm_poll()) {
+            if (ui_diode_beep_enabled()) {
+                dmm_frame_log();
+            }
             dmm_beep_service(0);
             ui_dmm_measurement_updated();
         }

@@ -38,7 +38,7 @@
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
-#define FIRMWARE_VERSION_TEXT "v2026.10.1-u15"
+#define FIRMWARE_VERSION_TEXT "v2026.10.1-u16"
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
 #endif
@@ -1291,7 +1291,7 @@ static uint8_t dmm_group_first(uint8_t mode) {
     if (mode >= DMM_MODE_AC_HI_CURR) {
         return DMM_MODE_AC_HI_CURR;
     }
-    if (mode == DMM_MODE_DIODE || mode == DMM_MODE_CAP) {
+    if (mode == DMM_MODE_DIODE || mode == DMM_MODE_CAP || mode == DMM_MODE_CONT) {
         return DMM_MODE_DIODE;
     }
     if (mode >= DMM_MODE_LIVE) {
@@ -1308,7 +1308,7 @@ static uint8_t dmm_group_count(uint8_t first) {
         return 2;
     }
     if (first == DMM_MODE_DIODE) {
-        return 2;
+        return 3;
     }
     return 3;
 }
@@ -2587,7 +2587,7 @@ static uint8_t dmm_group_selected(uint8_t group) {
         return ui.dmm_mode == DMM_MODE_DCV || ui.dmm_mode == DMM_MODE_ACV || ui.dmm_mode == DMM_MODE_RES;
     }
     if (group == 1u) {
-        return ui.dmm_mode == DMM_MODE_DIODE || ui.dmm_mode == DMM_MODE_CAP;
+        return ui.dmm_mode == DMM_MODE_DIODE || ui.dmm_mode == DMM_MODE_CAP || ui.dmm_mode == DMM_MODE_CONT;
     }
     if (group == 2u) {
         return ui.dmm_mode == DMM_MODE_LIVE || ui.dmm_mode == DMM_MODE_TEMP;
@@ -2638,6 +2638,9 @@ static void draw_dmm_group_chip(uint16_t x, uint16_t y, uint16_t w, uint8_t grou
     } else if (group == 3u) {
         lcd_text_center(x, (uint16_t)(y + 13u), w, "HI LO", fg, bg, 1);
         lcd_text_center(x, (uint16_t)(y + 23u), w, "DC AC", fg, bg, 1);
+    } else if (group == 1u) {
+        lcd_text_center(x, (uint16_t)(y + 13u), w, "DIODE CAP", fg, bg, 1);
+        lcd_text_center(x, (uint16_t)(y + 23u), w, "CONT", fg, bg, 1);
     } else {
         lcd_text_center(x, (uint16_t)(y + 18u), w, dmm_group_value(group), fg, bg, 1);
     }
@@ -3563,9 +3566,7 @@ static uint8_t dmm_mode_uses_real_reading(void) {
 }
 
 static uint8_t dmm_sanitize_mode(uint8_t mode) {
-    if (mode == DMM_MODE_CONT) {
-        return DMM_MODE_DIODE;
-    }
+    // u16: прозвонка (CONT) - окремий режим на команді діода, більше не підміняється на DIODE.
     return mode < DMM_MODE_COUNT ? mode : DMM_MODE_AUTO;
 }
 
@@ -8283,7 +8284,7 @@ static void dmm_toggle_relative(void) {
 }
 
 static void dmm_step_diode_group(int8_t dir) {
-    static const uint8_t modes[] = {DMM_MODE_DIODE, DMM_MODE_CAP};
+    static const uint8_t modes[] = {DMM_MODE_DIODE, DMM_MODE_CAP, DMM_MODE_CONT};
     uint8_t idx = 0;
     uint8_t found = 0;
 
@@ -9527,6 +9528,7 @@ static void dmm_step_all_modes(int8_t dir) {
         DMM_MODE_RES,
         DMM_MODE_DIODE,
         DMM_MODE_CAP,
+        DMM_MODE_CONT,
         DMM_MODE_LIVE,
         DMM_MODE_TEMP,
         DMM_MODE_AC_HI_CURR,
@@ -10739,7 +10741,8 @@ static uint32_t settings_sleep_timeout_ms(void) {
 }
 
 uint8_t ui_diode_beep_enabled(void) {
-    return ui.mode == UI_MODE_DMM && ui.overlay == UI_OVERLAY_NONE && ui.dmm_mode == DMM_MODE_DIODE;
+    return ui.mode == UI_MODE_DMM && ui.overlay == UI_OVERLAY_NONE &&
+           (ui.dmm_mode == DMM_MODE_DIODE || ui.dmm_mode == DMM_MODE_CONT);
 }
 
 uint8_t ui_live_beep_enabled(void) {
@@ -11031,8 +11034,8 @@ void ui_remote_get_state(ui_remote_state_t *out) {
 }
 
 uint8_t ui_remote_set_dmm_mode(uint8_t mode) {
-    // Only the modes this meter really has (AUTO, DCV, ACV, RES, DIODE, CAP, LIVE).
-    if (mode > DMM_MODE_LIVE || ui.mode != UI_MODE_DMM || ui.overlay != UI_OVERLAY_NONE) {
+    // Only the modes this meter really has (AUTO, DCV, ACV, RES, DIODE, CAP, LIVE) and u16 CONT.
+    if (mode > DMM_MODE_CONT || ui.mode != UI_MODE_DMM || ui.overlay != UI_OVERLAY_NONE) {
         return 0;
     }
     ui.dmm_mode = dmm_sanitize_mode(mode);
