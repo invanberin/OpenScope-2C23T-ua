@@ -52,7 +52,8 @@ for this revision is 2.1.0 ("GW"). Notes on pins and behaviour: [docs/HARDWARE.m
 ## Flashing (IAP)
 
 1. Switch the instrument off. Hold **MENU** and switch it on — a USB disk `FNIRSI IAP` appears.
-2. Copy `F2C23T-v2026.10.1-uNN-HW4.0-08007000.bin` from the release onto that disk.
+2. Copy `F2C23T-v2026.10.1-uNN-HW4.0-08007000.bin` from the release (or from the [`prebuilt/`](prebuilt/README.md) folder,
+   which also has the untested u2.0 build) onto that disk.
    On Linux, if the file manager refuses, use `cp <file> "/run/media/$USER/FNIRSI IAP/" && sync`.
 3. The screen lights for a second and the instrument switches off. Switch it on with the power key.
 4. Check Settings → INFO for the version.
