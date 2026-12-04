@@ -357,7 +357,7 @@ class ScopeView(QWidget):
             r = QRectF(gx, gy + gh / 2 - 62, gw, 30)
             if not self.connected:
                 p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Прилад не підключено")
-                hint = "Підключи USB-кабель, вибери порт угорі й натисни «Підключитись»"
+                hint = "Підключи USB-кабель, вибери порт унизу й натисни «Підключитись»"
             else:
                 p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Немає даних осцилографа")
                 hint = "Прилад має бути в режимі осцилографа (Y-T, не ROLL), у стані RUN"
@@ -2148,9 +2148,13 @@ class Main(QMainWindow):
             self.ports.addItem("%s: %s" % (dev, desc), dev)
 
     def auto_pick(self):
-        for i in range(self.ports.count()):
-            if "OpenScope" in self.ports.itemText(i):
-                self.ports.setCurrentIndex(i)
+        try:
+            dev = link.auto_port()               # за VID/PID: і «OpenScope COM», і ДИСК+COM u2.0 («Runtime Storage»)
+        except Exception:                        # noqa: BLE001
+            return
+        i = self.ports.findData(dev)
+        if i >= 0:
+            self.ports.setCurrentIndex(i)
 
     def set_conn_ui(self, on):
         self.connect_btn.setText("Відключитись" if on else "Підключитись")

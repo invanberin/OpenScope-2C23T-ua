@@ -4,7 +4,8 @@ import serial
 SCREEN_W, SCREEN_H = 320, 240
 DMM_MODES = ["AUTO", "DCV", "ACV", "RES", "DIODE", "CAP", "LIVE", "CONT"]   # CONT (прозвонка) - прошивка u16+
 # every mode number the firmware can report (only the first eight can be set over USB)
-DMM_MODE_NAMES = DMM_MODES + ["TEMP", "AC-HI-CURR", "DC-HI-CURR", "AC-LO-CURR", "DC-LO-CURR"]
+DMM_MODE_NAMES = DMM_MODES + ["TEMP", "AC-HI-CURR", "DC-HI-CURR", "AC-LO-CURR", "DC-LO-CURR",
+                              "TEMP-F"]   # TEMP-F (°F) - лише u2.0; з ПК вибираються тільки DMM_MODES
 TIMEBASES = ["50NS", "100NS", "200NS", "500NS", "1US", "2US", "5US", "10US", "20US", "50US",
              "100US", "200US", "500US", "1MS", "2MS", "5MS", "10MS", "20MS", "50MS", "100MS",
              "200MS", "500MS", "1S", "2S", "5S", "10S"]
@@ -238,6 +239,7 @@ class Device:
         p = self.command("VER?").split(",", 1)
         if p[0] != "VER":
             raise LinkError("unexpected VER reply")
+        set_firmware(p[1])
         return p[1]
 
     def settings(self):
@@ -298,8 +300,25 @@ KEY_BITS = ["MOVE", "F2", "F3", "F4", "AUTO", "MENU", "LEFT", "RIGHT", "DOWN", "
             "SAVE_LONG", "F4_LONG", "CH1_LONG"]
 MODE_NAMES = ["МУЛЬТИМЕТР", "ОСЦИЛОГРАФ", "ГЕНЕРАТОР"]
 OVERLAY_NAMES = ["", "МЕНЮ", "НАЛАШТУВ."]
-SETTINGS_ROWS = ["ЗВУК", "ЕКРАН", "СТАРТ", "СОН", "USB", "МОВА", "УСЕРЕДН.", "ЗАВАНТАЖУВАЧ", "ІНФО"]
+SETTINGS_ROWS_U17 = ["ЗВУК", "ЕКРАН", "СТАРТ", "СОН", "USB", "МОВА", "УСЕРЕДН.", "ЗАВАНТАЖУВАЧ", "ІНФО"]
+# u2.0 (на upstream v2026.12): рядки upstream, потім мова і USB; усереднення - у меню MATH осцилографа
+SETTINGS_ROWS_U2 = ["ЗВУК", "ЕКРАН", "СТАРТ", "СОН", "РЕЗЕРВ", "СКИДАННЯ", "МОВА", "USB", "ІНФО"]
+SETTINGS_ROWS = SETTINGS_ROWS_U17
+FIRMWARE_U2 = False     # True, коли VER? повернув версію u2.x
+
+
+def is_u2(version):
+    """Прошивка гілки u2.x (на upstream v2026.12), напр. v2026.12.4-u2.0."""
+    return "-u2." in (version or "")
+
+
+def set_firmware(version):
+    """Вибрати таблиці під версію прошивки (Device.version() викликає це сама)."""
+    global SETTINGS_ROWS, FIRMWARE_U2
+    FIRMWARE_U2 = is_u2(version)
+    SETTINGS_ROWS = SETTINGS_ROWS_U2 if FIRMWARE_U2 else SETTINGS_ROWS_U17
 NAV_KEYS = ["?", "ВПРАВО", "ВЛІВО", "ВГОРУ", "ВНИЗ"]
+USB_MODE_NAMES = ["ДИСК+COM", "COM", "ДИСК"]
 USB_NAMES = ["скидання шини", "DTR опущено", "DTR піднято", "suspend", "wakeup", "таймаут запису",
              "відкинуто запис", "переповнення RX", "помилка USB"]
 
@@ -347,7 +366,9 @@ def describe_log(kind, data):
         if ev == 1:
             return "калібрування нуля: старт"
         names = {2: "діапазон %d з 9 готовий" % (rng + 1), 0x12: "кінець, усе гаразд",
-                 0x13: "кінець з помилками", 0x14: "скасовано кнопкою, таблицю повернуто"}
+                 0x13: ("помилка на діапазоні %d, таблицю не змінено" % (rng + 1)) if FIRMWARE_U2
+                 else "кінець з помилками",
+                 0x14: "скасовано, таблицю не змінено" if FIRMWARE_U2 else "скасовано кнопкою, таблицю повернуто"}
         txt = names.get(ev, "подія %d" % ev)
         return "калібрування нуля: %s%s" % (txt, (", помилка каналів 0x%X" % err) if err else "")
     if kind == 12:
@@ -373,6 +394,8 @@ def describe_log(kind, data):
                     src, "" if ms == 0xFFFF else ", %d мс після попереднього" % ms)
             return "прозвонка: ПИСК скінчився (джерело %s), тривав %d мс" % (src, ms)
         return "прозвонка: подія %d, %d" % (ev, val)
+    if kind == 15:
+        return "режим USB застосовано: " + (USB_MODE_NAMES[data] if data < len(USB_MODE_NAMES) else str(data))
     return "тип %d, дані 0x%06X" % (kind, data)
 
 
@@ -416,6 +439,8 @@ def find_ports():
 
 
 OPENSCOPE_VID, OPENSCOPE_PID = 0x2E3C, 0x5722     # USB-ідентифікатор прошивки OpenScope (режим COM)
+# u2.0 у режимі ДИСК+COM лишає ідентифікатор upstream (0x5720, «Runtime Storage»); у режимі ДИСК порту немає
+OPENSCOPE_PIDS = (OPENSCOPE_PID, 0x5720)
 
 
 def auto_port():
@@ -423,7 +448,7 @@ def auto_port():
     from serial.tools import list_ports
     ports = list(list_ports.comports())
     for p in ports:
-        if p.vid == OPENSCOPE_VID and p.pid == OPENSCOPE_PID:
+        if p.vid == OPENSCOPE_VID and p.pid in OPENSCOPE_PIDS:
             return p.device
     for p in ports:
         if "OpenScope" in (p.description or "") or "OpenScope" in (p.product or ""):
