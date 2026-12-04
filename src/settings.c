@@ -49,7 +49,7 @@ enum {
     SETTINGS_GAIN_FIRST = 0xE3u,
     // Fork record, well above upstream's types so a later upstream type
     // does not collide with it. Firmware that does not know it skips it.
-    // Payload: bits 0-1 language, bits 2-3 USB mode; the rest stay zero.
+    // Payload: bits 0-1 language, 2-3 USB mode, 4-5 scope averaging; the rest stay zero.
     SETTINGS_STATE_FORK = 0xF5u,
     SETTINGS_GAIN_WORDS = HW_TARGET_HW40 ? 8u : 0u,
     SETTINGS_SCOPE_BIAS_DEFAULT = 1861u,
@@ -99,6 +99,7 @@ static void settings_defaults(settings_state_t *settings, uint8_t bias_source) {
     settings->sleep_enabled = 0;
     settings->ui_language = 0;
     settings->usb_mode = 0;
+    settings->scope_avg = 0;
     settings->scope_timebase = SETTINGS_SCOPE_TIMEBASE_DEFAULT;
     settings->scope_display = 0;
     settings->scope_cursor_mode = 0;
@@ -156,6 +157,7 @@ static void settings_copy(settings_state_t *dst, const settings_state_t *src) {
     dst->sleep_enabled = src->sleep_enabled;
     dst->ui_language = src->ui_language;
     dst->usb_mode = src->usb_mode;
+    dst->scope_avg = src->scope_avg;
     dst->scope_timebase = src->scope_timebase;
     dst->scope_display = src->scope_display;
     dst->scope_cursor_mode = src->scope_cursor_mode;
@@ -221,6 +223,7 @@ static uint8_t settings_equal(const settings_state_t *a, const settings_state_t 
         a->sleep_enabled != b->sleep_enabled ||
         a->ui_language != b->ui_language ||
         a->usb_mode != b->usb_mode ||
+        a->scope_avg != b->scope_avg ||
         a->scope_timebase != b->scope_timebase ||
         a->scope_display != b->scope_display ||
         a->scope_cursor_mode != b->scope_cursor_mode ||
@@ -307,6 +310,9 @@ static void settings_clamp(settings_state_t *settings) {
     if (settings->usb_mode >= SETTINGS_USB_COUNT) {
         settings->usb_mode = 0;
     }
+    if (settings->scope_avg >= SETTINGS_AVG_COUNT) {
+        settings->scope_avg = 0;
+    }
     if (settings->scope_timebase >= SETTINGS_SCOPE_TIMEBASE_COUNT) {
         settings->scope_timebase = SETTINGS_SCOPE_TIMEBASE_DEFAULT;
     }
@@ -353,7 +359,7 @@ static void settings_clamp(settings_state_t *settings) {
     if (settings->scope_fft_src >= 5u) {
         settings->scope_fft_src = 0u;
     }
-    if (settings->scope_math_selected >= 6u ||
+    if (settings->scope_math_selected >= 7u || // fork: 7th row, trace averaging
         (settings->scope_fft_src == 4u && settings->scope_math_selected >= 5u)) {
         settings->scope_math_selected = 0u; // Default to Row 0
     }
@@ -653,10 +659,11 @@ static uint8_t settings_state_record_valid(uint32_t record, settings_state_t *se
         settings->scope_scale_source[0] = (payload >> 4) & 3u;
         settings->scope_scale_source[1] = payload >> 6;
 #endif
-    } else if (type == SETTINGS_STATE_FORK && !(payload & ~0x000Fu) &&
+    } else if (type == SETTINGS_STATE_FORK && !(payload & ~0x003Fu) &&
                (payload & 3u) < SETTINGS_LANGUAGE_COUNT && ((payload >> 2) & 3u) < SETTINGS_USB_COUNT) {
         settings->ui_language = (uint8_t)(payload & 3u);
         settings->usb_mode = (uint8_t)((payload >> 2) & 3u);
+        settings->scope_avg = (uint8_t)((payload >> 4) & 3u);
     } else {
         return 0;
     }
@@ -795,7 +802,8 @@ static void settings_write_state_records(uint32_t *addr, const settings_state_t 
 #endif
     flash_program_word(*addr, settings_state_record(SETTINGS_STATE_BIAS_SOURCE, payload));
     *addr += 4u;
-    payload = (uint16_t)((settings->ui_language & 3u) | ((settings->usb_mode & 3u) << 2));
+    payload = (uint16_t)((settings->ui_language & 3u) | ((settings->usb_mode & 3u) << 2) |
+                         ((settings->scope_avg & 3u) << 4));
     flash_program_word(*addr, settings_state_record(SETTINGS_STATE_FORK, payload));
     *addr += 4u;
 }

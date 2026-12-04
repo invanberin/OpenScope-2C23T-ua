@@ -4,6 +4,7 @@
 #define HW4_TAIL_USB 1
 #endif
 #include "../src/ui.c"
+void dlog(uint8_t type, uint32_t data) { (void)type; (void)data; } // fork: event log stub
 
 #include <assert.h>
 #include <math.h>

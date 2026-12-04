@@ -37,6 +37,7 @@ enum {
     SETTINGS_BODE_MAX_STEPS = 80,
     SETTINGS_LANGUAGE_COUNT = 2, // 0 = English, 1 = Ukrainian
     SETTINGS_USB_COUNT = 3,      // 0 = DISK+COM, 1 = COM only, 2 = DISK only (usb_msc.h)
+    SETTINGS_AVG_COUNT = 4,      // scope averaging: off, 4, 16, 64 frames
 };
 
 enum {
@@ -105,6 +106,7 @@ typedef struct {
     uint8_t bode_steps;
     uint8_t ui_language;         // fork: SETTINGS_LANGUAGE_COUNT values
     uint8_t usb_mode;            // fork: SETTINGS_USB_COUNT values
+    uint8_t scope_avg;           // fork: SETTINGS_AVG_COUNT values
 
 } settings_state_t;
 

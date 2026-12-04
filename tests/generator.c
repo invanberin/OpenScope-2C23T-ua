@@ -146,7 +146,8 @@ uint8_t lcd_collecting(void) { return 0; }
 void lcd_mark_dirty(uint16_t x, uint16_t y, uint16_t w, uint16_t h) { (void)x; (void)y; (void)w; (void)h; }
 void lcd_pixel(int16_t x, int16_t y, uint16_t color) { (void)x; (void)y; (void)color; }
 uint32_t load_counter_read(void) { return 0; }
-uint32_t board_wall_cycles(void) { return 0; }
+static uint32_t fake_wall_cycles;
+uint32_t board_wall_cycles(void) { return fake_wall_cycles; }
 uint32_t load_counter_elapsed(uint32_t start, uint32_t end) { return end - start; }
 void battery_update(void) {}
 void battery_update_charging_status(void) {}
@@ -772,6 +773,65 @@ static void test_settings_usb_mode(void) {
     ui.overlay = UI_OVERLAY_NONE;
 }
 
+// Fork: trace averaging. Frames are aligned on the trigger and averaged;
+// a missing trigger holds the average for a while; any change restarts it.
+static void test_scope_averaging(void) {
+    uint16_t visible = scope_visible_sample_count();
+    uint16_t ref = (uint16_t)((SCOPE_SAMPLE_COUNT - visible) / 2u);
+    uint16_t off;
+
+    ui.scope_display = SCOPE_DISPLAY_YT;
+    ui.scope_trigger_mode = SCOPE_TRIGGER_AUTO;
+    scope_auto_zero_active = 0;
+    scope_auto_time_active = 0;
+    scope_auto_channel_mask = 0;
+    bode_is_sweeping = 0;
+    ui_settings.scope_avg = 0;
+    off = 7;
+    assert(scope_average_frame(1, &off) == 0 && off == 7);
+    if (LEGACY_RING_TRIGGER || visible >= SCOPE_SAMPLE_COUNT) {
+        return;
+    }
+
+    ui_settings.scope_avg = 1; // 4 frames
+    scope_avg_count = 0;
+    // Four frames, levels 100, 104, 108, 112, each with its trigger at a
+    // different place: the average sits at the reference point, level 106.
+    for (uint8_t f = 0; f < 4u; ++f) {
+        uint16_t trig = (uint16_t)(ref + f * 3u);
+        memset(scope_capture_samples, 0, sizeof(scope_capture_samples));
+        for (uint16_t i = trig; i < SCOPE_SAMPLE_COUNT; ++i) {
+            scope_capture_samples[i * 2u] = (uint8_t)(100u + f * 4u);
+        }
+        off = trig;
+        assert(scope_average_frame(1, &off) == 1 && off == ref);
+    }
+    assert(scope_samples[ref * 2u] == 106u && scope_samples[(ref + 100u) * 2u] == 106u);
+    assert(scope_samples[(ref - 1u) * 2u] == 0u);
+
+    // No trigger: the average is kept for half a second, then dropped.
+    fake_wall_cycles += 1000u;
+    assert(scope_average_frame(0, &off) == 2 && off == ref);
+    fake_wall_cycles += SCOPE_AVG_HOLD_CYCLES;
+    assert(scope_average_frame(0, &off) == 0 && scope_avg_count == 0);
+
+    // A new V/div restarts it from the next frame alone.
+    off = ref;
+    for (uint16_t i = 0; i < SCOPE_SAMPLE_COUNT; ++i) scope_capture_samples[i * 2u] = 50u;
+    assert(scope_average_frame(1, &off) == 1);
+    scope_vdiv_ch[0] = (uint8_t)(scope_vdiv_ch[0] ^ 1u);
+    for (uint16_t i = 0; i < SCOPE_SAMPLE_COUNT; ++i) scope_capture_samples[i * 2u] = 200u;
+    assert(scope_average_frame(1, &off) == 1 && scope_samples[ref * 2u] == 200u);
+    scope_vdiv_ch[0] = (uint8_t)(scope_vdiv_ch[0] ^ 1u);
+
+    // FREE trigger mode is never averaged.
+    ui.scope_trigger_mode = SCOPE_TRIGGER_FREE;
+    assert(scope_average_frame(1, &off) == 0);
+    ui.scope_trigger_mode = SCOPE_TRIGGER_AUTO;
+    ui_settings.scope_avg = 0;
+    scope_avg_count = 0;
+}
+
 static void test_settings_factory_reset(void) {
     setup();
     unsigned resets_before = factory_resets;
@@ -943,6 +1003,7 @@ int main(void) {
     test_mode_menu_keys();
     test_settings_export();
     test_settings_usb_mode();
+    test_scope_averaging();
     test_settings_factory_reset();
     test_editor_leading_zeros();
     test_card_texts();

@@ -111,6 +111,7 @@ typedef enum {
     MENU_ITEM_MATH_MODE,
     MENU_ITEM_MATH_OP,
     MENU_ITEM_HIDE_TRACES,
+    MENU_ITEM_AVERAGING, // fork (from u17): trace averaging over N triggered frames
 
     MENU_ITEM_BODE_START,
     MENU_ITEM_BODE_STOP,
@@ -124,7 +125,8 @@ static const uint8_t math_menu_order[] = {
     MENU_ITEM_FFT_DISPLAY,
     MENU_ITEM_MATH_MODE,
     MENU_ITEM_MATH_OP,
-    MENU_ITEM_HIDE_TRACES
+    MENU_ITEM_HIDE_TRACES,
+    MENU_ITEM_AVERAGING
 };
 
 static const uint8_t bode_menu_order[] = {
@@ -445,6 +447,7 @@ static void ui_settings_copy(settings_state_t *dst, const settings_state_t *src)
     dst->sleep_enabled = src->sleep_enabled;
     dst->ui_language = src->ui_language;
     dst->usb_mode = src->usb_mode;
+    dst->scope_avg = src->scope_avg;
     dst->scope_timebase = src->scope_timebase;
     dst->scope_display = src->scope_display;
     dst->scope_cursor_mode = src->scope_cursor_mode;
@@ -734,6 +737,12 @@ static const char *const usb_mode_labels[] = {"DISK+COM", "COM", "DISK"};
 static const char *const usb_mode_values[] = {"Disk+COM", "COM", "Disk"};
 enum { USB_MODE_APPLY_DELAY_MS = 1200 };
 static uint16_t usb_mode_apply_ms;
+// Fork: scope trace averaging (settings scope_avg).
+static const char *const avg_labels[] = {"Off", "4", "16", "64"};
+static const uint8_t avg_frames[SETTINGS_AVG_COUNT] = {0, 4, 16, 64};
+static uint8_t scope_avg_count;      // frames in the running average, 0 = start again
+static uint8_t scope_avg_indicator;  // 0 off, 1 averaging, 2 on but holding (no trigger)
+static uint8_t scope_avg_indicator_dirty;
 static const uint8_t beep_level_percent[SETTINGS_LEVEL_COUNT] = {0, 10, 50, 75, 100};
 static const uint8_t brightness_level_percent[SETTINGS_LEVEL_COUNT] = {20, 40, 60, 80, 100};
 
@@ -1630,6 +1639,11 @@ static void ui_draw_math_menu(void) {
             break;
         case MENU_ITEM_HIDE_TRACES:
             ui_list_row(y, "Hide traces", hide_traces_text[scope_hide_traces], sel, 1, D_SCOPE);
+            break;
+        case MENU_ITEM_AVERAGING:
+            ui_list_row(y, "Trace averaging", avg_labels[ui_settings.scope_avg < SETTINGS_AVG_COUNT ?
+                                                         ui_settings.scope_avg : 0u],
+                        sel, scope_fft_src != 3u, D_SCOPE);
             break;
         case MENU_ITEM_BODE_START:
             fill = ui_list_row(y, "Start freq", 0, sel, 1, D_SCOPE);
@@ -3789,6 +3803,13 @@ static void ui_draw_status_bar(const char *title, uint16_t dot) {
     if (gen_running || gen_output_applied) {
         dmm_draw_pill(x, 4, "GEN", D_GEN, D_BG, D_BG, &x);
     }
+    // Fork: trace averaging; amber while it holds the last average without a trigger.
+    if (ui.mode == UI_MODE_SCOPE && ui_settings.scope_avg && ui_settings.scope_avg < SETTINGS_AVG_COUNT) {
+        char label[8];
+        ui_text_copy(label, "AVG ", sizeof(label));
+        ui_text_append(label, avg_labels[ui_settings.scope_avg], sizeof(label));
+        dmm_draw_pill(x, 4, label, scope_avg_indicator == 1u ? D_SCOPE : D_AMBER, D_BG, D_BG, &x);
+    }
     status_free_right = x;
 }
 
@@ -4622,6 +4643,91 @@ static void scope_copy_capture_samples(void) {
     }
 }
 
+// Fork (from u17): frame averaging. Frames are aligned on the trigger point
+// and folded in with weight 1/N (8.8 fixed point), which lowers noise by
+// about sqrt(N). Only for a steady triggered Y-T picture. The integer part
+// of the running average is kept in scope_samples itself (written only here
+// and by scope_copy_capture_samples), the fraction in scope_avg_frac: 4 KB.
+static uint8_t scope_avg_frac[SCOPE_SAMPLE_BYTES];
+static uint32_t scope_avg_sig;
+static uint32_t scope_avg_hit_cycles;
+// How long a missing trigger keeps the average instead of starting over: in
+// AUTO with the trigger level near the edge of the signal it would
+// otherwise restart all the time. 500 ms at 192 MHz, on the same clock as
+// SCOPE_AUTO_SWEEP_CYCLES.
+enum { SCOPE_AVG_HOLD_CYCLES = 96000000u };
+
+// 1: frame added to the average; 2: frame without trigger skipped, the
+// average so far is shown; 0: averaging not in effect, show the raw frame.
+static uint8_t scope_average_frame(uint8_t trigger_found, uint16_t *trigger_offset) {
+    uint8_t n = avg_frames[ui_settings.scope_avg < SETTINGS_AVG_COUNT ? ui_settings.scope_avg : 0u];
+    uint16_t visible = scope_visible_sample_count();
+    uint16_t ref = (uint16_t)((SCOPE_SAMPLE_COUNT - visible) / 2u);
+    int32_t shift;
+    uint32_t sig;
+    uint8_t weight;
+
+    if (LEGACY_RING_TRIGGER || !n || scope_auto_zero_active || scope_auto_time_active ||
+        scope_auto_channel_mask || bode_is_sweeping || scope_slow_roll_active() ||
+        ui.scope_display != SCOPE_DISPLAY_YT || ui.scope_trigger_mode == SCOPE_TRIGGER_FREE ||
+        visible >= SCOPE_SAMPLE_COUNT) {
+        scope_avg_count = 0;
+        return 0;
+    }
+    if (!trigger_found) {
+        if (scope_avg_count && board_wall_cycles() - scope_avg_hit_cycles < SCOPE_AVG_HOLD_CYCLES) {
+            *trigger_offset = ref;
+            return 2;
+        }
+        scope_avg_count = 0;
+        return 0;
+    }
+    scope_avg_hit_cycles = board_wall_cycles();
+    // Anything that changes the picture starts the average again.
+    sig = ((uint32_t)scope_safe_timebase() << 24) ^
+          ((uint32_t)scope_vdiv_ch[0] << 20) ^ ((uint32_t)scope_vdiv_ch[1] << 16) ^
+          ((uint32_t)scope_probe_x10[0] << 15) ^ ((uint32_t)scope_probe_x10[1] << 14) ^
+          ((uint32_t)scope_coupling_dc[0] << 13) ^ ((uint32_t)scope_coupling_dc[1] << 12) ^
+          ((uint32_t)scope_ch_enabled[0] << 11) ^ ((uint32_t)scope_ch_enabled[1] << 10) ^
+          ((uint32_t)scope_trigger_screen_sample_pos() << 1) ^ ((uint32_t)n << 26) ^
+          ((uint32_t)scope_trigger_source_index() << 9) ^ ((uint32_t)ui.scope_trigger_level << 3) ^
+          ((uint32_t)ui.scope_trigger_edge << 30);
+    if (sig != scope_avg_sig) {
+        scope_avg_sig = sig;
+        scope_avg_count = 0;
+    }
+    shift = (int32_t)*trigger_offset - (int32_t)ref;
+    weight = (uint8_t)(scope_avg_count + 1u);
+    for (uint16_t i = 0; i < SCOPE_SAMPLE_COUNT; ++i) {
+        int32_t j = (int32_t)i + shift;
+
+        if (j < 0) {
+            j = 0;
+        } else if (j >= (int32_t)SCOPE_SAMPLE_COUNT) {
+            j = SCOPE_SAMPLE_COUNT - 1;
+        }
+        for (uint8_t ch = 0; ch < 2u; ++ch) {
+            uint16_t k = (uint16_t)(i * 2u + ch);
+            int32_t v = (int32_t)scope_capture_samples[(uint16_t)(j * 2 + ch)] << 8;
+            int32_t a = v;
+
+            if (scope_avg_count) {
+                // The stored value carries +128 for rounding; take it off first.
+                a = (int32_t)(((uint32_t)scope_samples[k] << 8) | scope_avg_frac[k]) - 128;
+                a += (v - a) / (int32_t)weight;
+            }
+            a += 128;
+            scope_samples[k] = (uint8_t)(a >> 8);
+            scope_avg_frac[k] = (uint8_t)a;
+        }
+    }
+    if (scope_avg_count < (uint8_t)(n - 1u)) {
+        ++scope_avg_count;
+    }
+    *trigger_offset = ref;
+    return 1;
+}
+
 static void scope_auto_sweep_arm(uint32_t now) {
     scope_auto_sweep_start = now;
     scope_auto_sweep = SWEEP_ARMED;
@@ -4860,7 +4966,21 @@ static uint8_t scope_poll_frame(uint8_t *arm_after_render) {
         return 0;
     }
     *arm_after_render = quiet && rearm;
-    scope_copy_capture_samples();
+    {
+        uint8_t averaged = scope_average_frame(trigger_found, &trigger_offset);
+        uint8_t indicator = ui_settings.scope_avg ? (averaged ? 1u : 2u) : 0u;
+
+        if (!averaged) {
+            scope_copy_capture_samples();
+        } else {
+            trigger_found = 1; // the average is drawn locked at its reference point
+        }
+        if (indicator != scope_avg_indicator) {
+            scope_avg_indicator = indicator;
+            scope_avg_indicator_dirty = 1;
+            dlog(DLOG_AVG, indicator);
+        }
+    }
 
     scope_frame_valid = 1;
     ++scope_frame_id;
@@ -4896,6 +5016,7 @@ static void scope_apply_settings_keep_frame(uint8_t keep_frame) {
     }
     scope_measure_hist_ready = 0;
     scope_measure_hist_pos = 0;
+    scope_avg_count = 0;
 #if SCOPE_UI_SAFE_STUB
     if (!keep_frame) {
         scope_trace_cache[0].valid = 0;
@@ -10706,6 +10827,14 @@ static uint8_t ui_handle_keys_math_menu(uint32_t events) {
                 scope_hide_traces = (uint8_t)((scope_hide_traces + step + 4) % 4);
                 break;
 
+            case MENU_ITEM_AVERAGING:
+                cycle_u8(&ui_settings.scope_avg, SETTINGS_AVG_COUNT, step);
+                scope_avg_count = 0;
+                scope_avg_indicator = 0;
+                scope_avg_indicator_dirty = 1;
+                settings_note(&ui_settings);
+                break;
+
             case MENU_ITEM_BODE_STEPS:
                 break;
         }
@@ -11677,6 +11806,10 @@ void ui_tick(uint32_t elapsed_ms) {
             ui.scope_phase = (uint16_t)(ui.scope_phase + 7u + scope_safe_timebase() * 3u);
             uint8_t arm_after_render;
             if (scope_poll_frame(&arm_after_render)) {
+                if (scope_avg_indicator_dirty) {
+                    scope_avg_indicator_dirty = 0;
+                    ui_redraw_battery_status();
+                }
                 uint16_t interval = (uint16_t)((scope_frame_age_ms + 5u) / 10u);
                 scope_frame_interval_x10ms = interval > 999u ? 999u : interval;
                 scope_frame_age_ms = 0;
@@ -12161,8 +12294,8 @@ void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]) {
     out[2] = ui_settings.startup_screen;
     out[3] = ui_settings.sleep_enabled;
     out[4] = ui_settings.usb_mode;
-    out[5] = ui_settings.ui_language; // u2.0: scope averaging is not ported yet
-    out[6] = 0;
+    out[5] = ui_settings.ui_language;
+    out[6] = ui_settings.scope_avg;
 }
 
 // --- u15: точний автонуль усіх діапазонів ---------------------------------------------------

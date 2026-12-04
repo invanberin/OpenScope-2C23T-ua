@@ -333,7 +333,12 @@ int main(void) {
     // Analytical / Math menu, FFT view, Bode menu and plot.
     ui_math_menu_visible = 1; scope_math_selected = 0; scope_fft_src = 1;
     scope_shot("scope-math-menu");
-    ui_math_menu_visible = 0;
+    // Fork: trace averaging row and the AVG badge in the status bar.
+    scope_math_selected = 6; ui_settings.scope_avg = 2; scope_avg_indicator = 1;
+    scope_shot("scope-math-menu-averaging");
+    ui_math_menu_visible = 0; scope_fft_src = 0;
+    scope_shot("scope-averaging");
+    ui_settings.scope_avg = 0; scope_avg_indicator = 0; scope_math_selected = 0; scope_fft_src = 1;
     scope_shot("scope-fft");
     scope_fft_src = 4; bode_is_sweeping = 0;
     for (uint8_t i = 0; i < BODE_MAX_STEPS; ++i) {

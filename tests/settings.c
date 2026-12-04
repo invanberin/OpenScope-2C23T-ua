@@ -248,7 +248,7 @@ static void test_stock_baseline_seed(void) {
     }
 }
 
-// Fork: the interface language and USB mode share one record, written with every save
+// Fork: the interface language, USB mode and scope averaging share one record, written with every save
 // and read back; a value out of range is ignored rather than trusted.
 static void test_language_record(void) {
     settings_state_t settings;
@@ -256,31 +256,32 @@ static void test_language_record(void) {
     memset(flash, 0xFF, sizeof(flash));
     flash[0] = SETTINGS_PAGE_MAGIC;
     record_count = 0;
-    put_record(SETTINGS_STATE_FORK, 1u | (2u << 2));
+    put_record(SETTINGS_STATE_FORK, 1u | (2u << 2) | (3u << 4));
     assert(settings_load(&settings));
-    assert(settings.ui_language == 1u && settings.usb_mode == 2u);
+    assert(settings.ui_language == 1u && settings.usb_mode == 2u && settings.scope_avg == 3u);
 
     memset(flash, 0xFF, sizeof(flash));
     flash[0] = SETTINGS_PAGE_MAGIC;
     record_count = 0;
     put_record(SETTINGS_STATE_FORK, SETTINGS_LANGUAGE_COUNT);
     put_record(SETTINGS_STATE_FORK, 3u << 2);        // no fourth USB mode
-    put_record(SETTINGS_STATE_FORK, 1u | (1u << 4)); // unknown bit set
+    put_record(SETTINGS_STATE_FORK, 1u | (1u << 6)); // unknown bit set
     put_record(SETTINGS_STATE_SCOPE_TRIGGER, 0u);
     assert(settings_load(&settings));
-    assert(settings.ui_language == 0u && settings.usb_mode == 0u);
+    assert(settings.ui_language == 0u && settings.usb_mode == 0u && settings.scope_avg == 0u);
 
     // A full save writes it, and a load finds it again.
     memset(flash, 0xFF, sizeof(flash));
     assert(!settings_load(&settings));
     settings.ui_language = 1u;
     settings.usb_mode = 1u;
+    settings.scope_avg = 2u;
     settings_note(&settings);
     settings_flush();
     settings.ui_language = 0u;
     settings.usb_mode = 0u;
     assert(settings_load(&settings));
-    assert(settings.ui_language == 1u && settings.usb_mode == 1u);
+    assert(settings.ui_language == 1u && settings.usb_mode == 1u && settings.scope_avg == 2u);
     assert(settings_usb_mode() == 1u);
 }
 
