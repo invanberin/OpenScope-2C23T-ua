@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
 
 import openscope_link as link
 import presets as recipes
+import scope_math as SM
 import theme as T
 
 COMPACT_WIDTH = 1200          # вужче за це - компактне компонування (ноутбук 900×560)
@@ -241,6 +242,13 @@ class ScopeView(QWidget):
         self.meas = [None, None]
         self.show_all = False     # True - малювати весь буфер (2048), False - лише те, що на екрані приладу
         self.connected = False
+        # курсори: 0 вимк, 1 час (X1/X2), 2 напруга (Y1/Y2) каналу cursor_ch; положення - частки сітки
+        self.cursor_mode = 0
+        self.cursor_ch = 0
+        self.cur_x = [0.35, 0.65]
+        self.cur_y = [0.3, 0.7]
+        self.drag = None
+        self.grid = None
 
     def set_data(self, d):
         self.data = d
@@ -269,6 +277,145 @@ class ScopeView(QWidget):
         if d and d.get("valid") and d.get("period_ns"):
             return 1e9 / d["period_ns"]
         return 0.0
+
+    def shown(self):
+        """(перша точка, кількість) того, що намальовано на сітці, або None."""
+        d = self.data
+        if not d or not d.get("valid"):
+            return None
+        n = max(len(ch["volts"]) for ch in d["channels"])
+        if n < 2:
+            return None
+        if d.get("full") and not self.show_all and d["view_count"]:
+            return d["view_start"], max(2, min(d["view_count"], n - d["view_start"]))
+        return 0, n
+
+    def ch_zero(self, i, gy, gh):
+        # like the instrument: CH1 sits 28 px above and CH2 28 px below the
+        # screen centre (190 px grid), plus the per-channel Y position
+        pos = self.cfg["v"][10 + i * 5] if self.cfg else 0
+        return gy + gh / 2 + ((-28 if i == 0 else 28) + pos) * gh / 190.0
+
+    def ch_vdiv(self, i):
+        """В/под каналу: з кадру, а без нього - з налаштувань."""
+        d = self.data
+        if d and d.get("valid") and d["channels"][i]["vdiv_mv"]:
+            return d["channels"][i]["vdiv_mv"] / 1000.0
+        if self.cfg:
+            b = 6 + i * 5
+            return vdiv_mv(self.cfg["v"][b + 2], self.cfg["v"][b + 1]) / 1000.0
+        return None
+
+    # ---------------------------------------------------------------- курсори
+    def set_cursor_mode(self, mode, ch=0):
+        self.cursor_mode, self.cursor_ch = mode, ch
+        self.setCursor(Qt.CursorShape.SizeHorCursor if mode == 1 else
+                       Qt.CursorShape.SizeVerCursor if mode == 2 else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def mousePressEvent(self, e):
+        if not self.cursor_mode or not self.grid or e.button() != Qt.MouseButton.LeftButton:
+            return
+        gx, gy, gw, gh = self.grid
+        pos = e.position()
+        if self.cursor_mode == 1:
+            at, coord = [gx + gw * f for f in self.cur_x], pos.x()
+        else:
+            at, coord = [gy + gh * f for f in self.cur_y], pos.y()
+        self.drag = min(range(2), key=lambda k: abs(at[k] - coord))   # найближчий курсор - під мишу
+        self.move_cursor(pos)
+
+    def mouseMoveEvent(self, e):
+        if self.drag is not None:
+            self.move_cursor(e.position())
+
+    def mouseReleaseEvent(self, _e):
+        self.drag = None
+
+    def move_cursor(self, pos):
+        gx, gy, gw, gh = self.grid
+        if self.cursor_mode == 1:
+            self.cur_x[self.drag] = min(max((pos.x() - gx) / gw, 0.0), 1.0)
+        else:
+            self.cur_y[self.drag] = min(max((pos.y() - gy) / gh, 0.0), 1.0)
+        self.update()
+
+    def cursor_lines(self, gy, gh):
+        """Рядки табло курсорів: [(текст, колір)]."""
+        def t_txt(t):
+            num, unit = T.si(t, "с", 4)
+            return "%s%s %s" % ("+" if t > 0 else "", num, unit)
+
+        d = self.data
+        if self.cursor_mode == 1:
+            rng = self.shown()
+            if not rng:
+                return [("Курсори часу: немає кадру", T.MUTED)]
+            c = SM.time_cursors(self.cur_x, rng[0], rng[1], d["period_ns"], d.get("trig"))
+            origin = "від тригера" if d.get("trig") is not None else "від початку"
+            out = [("X1 %s   X2 %s  (%s)" % (t_txt(c["t"][0]), t_txt(c["t"][1]), origin), T.TEXT_BRIGHT),
+                   ("ΔX %s   1/ΔX %s" % (t_txt(c["dt"]).lstrip("+"),
+                                         " ".join(T.si(c["freq"], "Гц", 4)) if c["freq"] else "---"), T.TEXT_BRIGHT)]
+            for i, ch in enumerate(d["channels"]):
+                if not ch["enabled"] or not ch["volts"]:
+                    continue
+                a, b = (SM.value_at(ch["volts"], q) for q in c["pos"])
+                if a is None or b is None:
+                    continue
+                out.append(("CH%d  X1 %s   X2 %s   Δ %s" % (i + 1, volts_text(a), volts_text(b), volts_text(b - a)),
+                            T.CH[i]))
+            return out
+        i = self.cursor_ch
+        vdiv = self.ch_vdiv(i)
+        if not vdiv:
+            return [("Курсори напруги: немає даних каналу", T.MUTED)]
+        z = self.ch_zero(i, gy, gh)
+        v = [(z - (gy + gh * f)) / (gh / 8) * vdiv for f in self.cur_y]
+        return [("CH%d  Y1 %s   Y2 %s" % (i + 1, volts_text(v[0]), volts_text(v[1])), T.CH[i]),
+                ("ΔY %s" % volts_text(v[0] - v[1]), T.CH[i])]
+
+    def draw_cursors(self, p, gx, gy, gw, gh):
+        p.setFont(T.mono(10, True))
+        fm = p.fontMetrics()
+        if self.cursor_mode == 1:
+            col = QColor(T.TEXT_BRIGHT)
+            for k, f in enumerate(self.cur_x):
+                x = int(gx + gw * f)
+                p.setPen(QPen(col, 1, Qt.PenStyle.DashLine))
+                p.drawLine(x, gy, x, gy + gh)
+                tag = "X%d" % (k + 1)
+                tw = fm.horizontalAdvance(tag) + 6
+                tx = min(max(x - tw // 2, gx), gx + gw - tw)
+                p.fillRect(tx, gy + gh - 16, tw, 14, col)
+                p.setPen(QColor(T.CANVAS))
+                p.drawText(tx, gy + gh - 16, tw, 14, Qt.AlignmentFlag.AlignCenter, tag)
+        else:
+            col = QColor(T.CH[self.cursor_ch])
+            for k, f in enumerate(self.cur_y):
+                y = int(gy + gh * f)
+                p.setPen(QPen(col, 1, Qt.PenStyle.DashLine))
+                p.drawLine(gx, y, gx + gw, y)
+                tag = "Y%d" % (k + 1)
+                tw = fm.horizontalAdvance(tag) + 6
+                ty = min(max(y - 7, gy), gy + gh - 14)
+                p.fillRect(gx + gw - tw - 60, ty, tw, 14, col)
+                p.setPen(QColor(T.CANVAS))
+                p.drawText(gx + gw - tw - 60, ty, tw, 14, Qt.AlignmentFlag.AlignCenter, tag)
+        lines = self.cursor_lines(gy, gh)
+        p.setFont(T.mono(11, True))
+        fm = p.fontMetrics()
+        w = max(fm.horizontalAdvance(t) for t, _ in lines) + 16
+        h = len(lines) * (fm.height() + 2) + 8
+        bg = QColor(T.WINDOW)
+        bg.setAlpha(225)
+        p.fillRect(gx + 6, gy + 6, w, h, bg)
+        p.setPen(QPen(QColor(T.BORDER_STRONG), 1))
+        p.drawRect(gx + 6, gy + 6, w, h)
+        y = gy + 10 + fm.ascent()
+        for text, color in lines:
+            p.setPen(QColor(color))
+            p.drawText(gx + 14, y, text)
+            y += fm.height() + 2
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -343,13 +490,10 @@ class ScopeView(QWidget):
             p.drawLine(int(gx + gw / 2 - 2), int(y), int(gx + gw / 2 + 2), int(y))
 
         d = self.data
-        zero_y = gy + gh / 2
+        self.grid = (gx, gy, gw, gh)
 
         def ch_zero(i):
-            # like the instrument: CH1 sits 28 px above and CH2 28 px below the
-            # screen centre (190 px grid), plus the per-channel Y position
-            pos = cfg[10 + i * 5] if cfg else 0
-            return zero_y + ((-28 if i == 0 else 28) + pos) * gh / 190.0
+            return self.ch_zero(i, gy, gh)
 
         if not self.connected or not d or not d["valid"]:
             p.setPen(QColor(T.MUTED))
@@ -420,6 +564,248 @@ class ScopeView(QWidget):
             p.setFont(T.mono(10))
             txt = "%d точок · %s" % (d["count"], "весь буфер" if self.show_all else "вікно %d" % d["view_count"])
             p.drawText(gx + 6, gy + gh - 6, txt)
+
+        if self.cursor_mode:
+            self.draw_cursors(p, gx, gy, gw, gh)
+
+
+class SpectrumView(QWidget):
+    """Спектр (FFT) обох каналів з усього буфера захоплення: дБВ (0 дБВ = 1 В RMS) від частоти."""
+    TOP = 22
+    SPAN_DB = 100
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(360, 130)
+        self.setMouseTracking(True)
+        self.window_name = "Ганна"
+        self.log_f = False
+        self.acc = [SM.SpectrumAccumulator(), SM.SpectrumAccumulator()]
+        self.specs = [None, None]
+        self.peaks = [[], []]
+        self.thd = [None, None]
+        self.last_frame = None
+        self.hover_x = None
+        self.plot = None
+        self.connected = False
+
+    def set_window(self, name):
+        self.window_name = name
+        self.reset()
+
+    def set_mode(self, mode):
+        for a in self.acc:
+            a.set_mode(mode)
+        self.reset()
+
+    def reset(self):
+        for a in self.acc:
+            a.reset()
+        self.last_frame = None
+        self.update()
+
+    def set_data(self, d):
+        if not d or not d.get("valid"):
+            self.specs = [None, None]
+            self.update()
+            return
+        frame = (d.get("frame"), d.get("count"), d.get("period_ns"))
+        if frame == self.last_frame:
+            return                              # той самий кадр (HOLD) - не додавати вдруге до усереднення
+        self.last_frame = frame
+        for i, ch in enumerate(d["channels"]):
+            sp = SM.spectrum(ch["volts"], d["period_ns"], self.window_name) if ch["enabled"] else None
+            if sp is None:
+                self.specs[i], self.peaks[i], self.thd[i] = None, [], None
+                self.acc[i].reset()
+                continue
+            sp = self.acc[i].add(sp)
+            self.specs[i] = sp
+            self.peaks[i] = SM.peaks(sp, 5, min_db=-70.0)
+            self.thd[i] = SM.thd(sp, self.peaks[i][0][0]) if self.peaks[i] else None
+        self.update()
+
+    def leaveEvent(self, _e):
+        self.hover_x = None
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        self.hover_x = e.position().x()
+        self.update()
+
+    def f_range(self):
+        sp = next((s for s in self.specs if s), None)
+        if not sp:
+            return None
+        fmax = sp["freqs"][-1]
+        return (sp["df"] if self.log_f else 0.0), fmax
+
+    def f_to_x(self, f, f0, f1, gx, gw):
+        if self.log_f:
+            f = max(f, f0)
+            return gx + gw * math.log10(f / f0) / math.log10(f1 / f0)
+        return gx + gw * (f - f0) / (f1 - f0)
+
+    def x_to_f(self, x, f0, f1, gx, gw):
+        r = min(max((x - gx) / gw, 0.0), 1.0)
+        return f0 * (f1 / f0) ** r if self.log_f else f0 + r * (f1 - f0)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(T.CANVAS))
+        p.setPen(QPen(QColor(T.BORDER), 1))
+        p.drawRect(0, 0, self.width() - 1, self.height() - 1)
+        W, H = self.width(), self.height()
+        gx, gy = 46, self.TOP + 6
+        gw, gh = W - gx - 10, H - gy - 22
+        self.plot = (gx, gy, gw, gh)
+        p.fillRect(1, 1, W - 2, self.TOP, QColor(T.WINDOW))
+        p.setPen(QPen(QColor(T.BORDER), 1))
+        p.drawLine(1, self.TOP, W - 2, self.TOP)
+        p.setFont(T.mono(11, True))
+        sp0 = next((s for s in self.specs if s), None)
+        mode = self.acc[0].mode
+        head = "Спектр · вікно %s · %s" % (self.window_name, mode)
+        if sp0:
+            used = max(a.frames_used() for a in self.acc)
+            if mode.startswith("Усереднення"):
+                head += " (%d/%s)" % (used, mode.split()[-1])
+            head += " · крок %s · %d точок" % (" ".join(T.si(sp0["df"], "Гц", 3)), sp0["n"])
+        p.setPen(QColor(T.TEXT))
+        p.drawText(8, 16, head)
+        head_end = 8 + p.fontMetrics().horizontalAdvance(head)
+
+        rng = self.f_range()
+        if not rng or rng[1] <= rng[0]:
+            p.setPen(QColor(T.MUTED))
+            p.setFont(T.sans(13, True))
+            p.drawText(QRectF(gx, gy, gw, gh), Qt.AlignmentFlag.AlignCenter,
+                       "Немає даних для спектра" if self.connected else "Прилад не підключено")
+            return
+        f0, f1 = rng
+        top_db = max([max(SM.dbv(v) for v in s["rms"]) for s in self.specs if s] + [-60.0])
+        top = math.ceil((top_db + 5) / 10.0) * 10
+        bottom = top - self.SPAN_DB
+
+        def y_of(db):
+            return gy + gh * (top - max(min(db, top), bottom)) / self.SPAN_DB
+
+        # сітка: кожні 10 дБ; по частоті - 10 поділок або декади
+        p.setFont(T.mono(9))
+        fm = p.fontMetrics()
+        for k in range(self.SPAN_DB // 10 + 1):
+            db = top - k * 10
+            y = int(y_of(db))
+            p.setPen(QPen(QColor(T.GRID), 1, Qt.PenStyle.DotLine if k % self.SPAN_DB else Qt.PenStyle.SolidLine))
+            p.drawLine(gx, y, gx + gw, y)
+            if k % 2 == 0:
+                p.setPen(QColor(T.FAINT))
+                p.drawText(2, y - 7, gx - 6, 14, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                           "%d" % db)
+        ticks = []
+        if self.log_f:
+            dec = 10 ** math.floor(math.log10(f0))
+            while dec <= f1:
+                for m in (1, 2, 5):
+                    if f0 <= m * dec <= f1:
+                        ticks.append((m * dec, m == 1))
+                dec *= 10
+        else:
+            every = 1 if gw >= 700 else 2               # вузький графік - підпис через поділку
+            ticks = [(f0 + (f1 - f0) * k / 10, k % every == 0) for k in range(11)]
+        for f, label in ticks:
+            x = int(self.f_to_x(f, f0, f1, gx, gw))
+            p.setPen(QPen(QColor(T.GRID), 1, Qt.PenStyle.DotLine))
+            p.drawLine(x, gy, x, gy + gh)
+            if label:
+                num, unit = T.si(f, "Гц", 3)
+                txt = num + " " + unit
+                tw = fm.horizontalAdvance(txt)
+                p.setPen(QColor(T.FAINT))
+                p.drawText(int(min(max(x - tw / 2, gx), gx + gw - tw)), gy + gh + 14, txt)
+        p.setPen(QPen(QColor(T.GRID), 1))
+        p.drawRect(gx, gy, gw, gh)
+        p.save()                                    # підпис осі рівня - вертикально ліворуч
+        p.translate(11, gy + gh / 2)
+        p.rotate(-90)
+        p.setPen(QColor(T.FAINT))
+        p.drawText(-40, -6, 80, 12, Qt.AlignmentFlag.AlignCenter, "дБВ")
+        p.restore()
+
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        for i in (1, 0):
+            sp = self.specs[i]
+            if not sp:
+                continue
+            path = QPainterPath()
+            first = True
+            for f, v in zip(sp["freqs"], sp["rms"]):
+                if f < f0:
+                    continue
+                x, y = self.f_to_x(f, f0, f1, gx, gw), y_of(SM.dbv(v))
+                if first:
+                    path.moveTo(x, y)
+                    first = False
+                else:
+                    path.lineTo(x, y)
+            p.setPen(QPen(QColor(T.CH[i]), 1.2))
+            p.drawPath(path)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+
+        # піки: номери над піками і таблиця праворуч угорі
+        p.setFont(T.mono(9, True))
+        lines = []
+        for i in (0, 1):
+            sp = self.specs[i]
+            if not sp:
+                continue
+            col = QColor(T.CH[i])
+            for k, (f, db, v) in enumerate(self.peaks[i][:3 if gh >= 200 else 1]):   # низький графік - лише головний
+                x, y = int(self.f_to_x(f, f0, f1, gx, gw)), int(y_of(db))
+                p.setPen(col)
+                p.drawText(x - 6, y - 14, 12, 12, Qt.AlignmentFlag.AlignCenter, str(k + 1))
+                lines.append(("CH%d %d: %s  %.1f дБВ  %s" % (i + 1, k + 1, " ".join(T.si(f, "Гц", 5)), db,
+                                                              volts_text(v, 3)), T.CH[i]))
+            extra = "DC %s" % volts_text(sp["dc"], 3)
+            if self.thd[i] is not None and len(self.peaks[i]) > 1:
+                extra += "   THD %.2f %%" % (self.thd[i] * 100)
+            lines.append(("CH%d " % (i + 1) + extra, T.CH[i]))
+        if lines:
+            p.setFont(T.mono(10, True))
+            fm2 = p.fontMetrics()
+            w = max(fm2.horizontalAdvance(t) for t, _ in lines) + 14
+            h = len(lines) * (fm2.height() + 1) + 8
+            bg = QColor(T.WINDOW)
+            bg.setAlpha(215)
+            bx = gx + gw - w - 6
+            p.fillRect(bx, gy + 6, w, h, bg)
+            y = gy + 10 + fm2.ascent()
+            for text, color in lines:
+                p.setPen(QColor(color))
+                p.drawText(bx + 7, y, text)
+                y += fm2.height() + 1
+
+        # наведення мишею: частота і рівні під курсором
+        if self.hover_x is not None and gx <= self.hover_x <= gx + gw:
+            f = self.x_to_f(self.hover_x, f0, f1, gx, gw)
+            p.setPen(QPen(QColor(T.GRID_MID), 1, Qt.PenStyle.DashLine))
+            p.drawLine(int(self.hover_x), gy, int(self.hover_x), gy + gh)
+            parts = [" ".join(T.si(f, "Гц", 4))]
+            for i, sp in enumerate(self.specs):
+                if sp:
+                    k = min(max(int(round(f / sp["df"])), 1), len(sp["rms"]) - 1)
+                    parts.append("CH%d %.1f дБВ" % (i + 1, SM.dbv(sp["rms"][k])))
+            txt = "   ".join(parts)
+            p.setFont(T.mono(11, True))
+            tw = p.fontMetrics().horizontalAdvance(txt)
+            p.setPen(QColor(T.TEXT_BRIGHT))
+            if W - tw - 10 > head_end + 12:
+                p.drawText(W - tw - 10, 16, txt)
+            else:                                   # вузьке вікно: унизу графіка, щоб не налізти на заголовок
+                bg = QColor(T.WINDOW)
+                bg.setAlpha(215)
+                p.fillRect(gx + 4, gy + gh - 20, tw + 8, 18, bg)
+                p.drawText(gx + 8, gy + gh - 6, txt)
 
 
 class DmmGraph(QWidget):
@@ -775,6 +1161,7 @@ class Main(QMainWindow):
         v.addWidget(foot)
         self.status_hold_until = 0.0
         self.settings = QSettings("OpenScope", "OpenScope-USB-PC")
+        self.restore_scope_view()
         self.fill_ports()
         self.active_checks = []
         self.reload_recipes()
@@ -815,8 +1202,18 @@ class Main(QMainWindow):
         self.show_all.toggled.connect(self.on_show_all)
         self.buf_lbl = QLabel()
         self.buf_lbl.setStyleSheet("color:%s; font-family:'%s'; font-size:11px;" % (T.MUTED, T.MONO))
-        for w in (self.run_btn, auto, self.read_btn, self.show_all):
-            if w is self.read_btn:
+        self.cursor_box = QComboBox()
+        for text in ("Курсори: вимк", "Курсори: час", "Курсори: напруга CH1", "Курсори: напруга CH2"):
+            self.cursor_box.addItem(text)
+        self.cursor_box.setToolTip("Курсори на осцилограмі. Клацни або тягни мишею - найближчий курсор "
+                                   "перейде під мишу. Час відлічується від тригера.")
+        self.cursor_box.currentIndexChanged.connect(self.on_cursor_mode)
+        self.fft_btn = QPushButton("Спектр (FFT)")
+        self.fft_btn.setCheckable(True)
+        self.fft_btn.setToolTip("Спектр обох каналів з усього буфера захоплення (2048 точок)")
+        self.fft_btn.toggled.connect(self.on_fft_toggled)
+        for w in (self.run_btn, auto, self.read_btn, self.show_all, self.cursor_box, self.fft_btn):
+            if w in (self.read_btn, self.cursor_box):
                 tb.addSpacing(8)
             tb.addWidget(w)
         tb.addStretch(1)
@@ -829,7 +1226,8 @@ class Main(QMainWindow):
         left = QVBoxLayout()
         left.setSpacing(6)
         self.scope_view = ScopeView()
-        left.addWidget(self.scope_view, 1)
+        left.addWidget(self.scope_view, 3)
+        left.addWidget(self.build_fft_box(), 2)
 
         # measurement tiles per channel
         tiles_row = QHBoxLayout()
@@ -910,6 +1308,79 @@ class Main(QMainWindow):
         self.fill_vdiv_items()
         self.update_value_labels()
         return tab
+
+    def build_fft_box(self):
+        """Спектр під осцилограмою: вікно, усереднення, шкала частоти; прихований, поки не ввімкнуто."""
+        self.fft_box = QWidget()
+        v = QVBoxLayout(self.fft_box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.fft_window = QComboBox()
+        for k, name in enumerate(SM.WINDOWS):
+            self.fft_window.addItem("Вікно: " + name, name)
+            self.fft_window.setItemData(k, SM.WINDOW_HINTS[name], Qt.ItemDataRole.ToolTipRole)
+        self.fft_window.setToolTip("Вікно перед FFT. Ганна - загальне, Блекмана-Гарріса - слабкі гармоніки, "
+                                   "Flat-top - точна амплітуда піків")
+        self.fft_mode = QComboBox()
+        self.fft_mode.addItems(SM.MODES)
+        self.fft_mode.setToolTip("Усереднення зменшує шум (за потужністю, останні N кадрів); "
+                                 "утримання максимуму ловить короткі сплески")
+        self.fft_scale = QComboBox()
+        self.fft_scale.addItems(["Частота: лінійна", "Частота: логарифмічна"])
+        reset = QPushButton("Скинути")
+        reset.setToolTip("Почати усереднення / утримання максимуму заново")
+        self.spectrum_view = SpectrumView()
+        reset.clicked.connect(self.spectrum_view.reset)
+        self.fft_window.currentIndexChanged.connect(self.on_fft_options)
+        self.fft_mode.currentIndexChanged.connect(self.on_fft_options)
+        self.fft_scale.currentIndexChanged.connect(self.on_fft_options)
+        for w in (self.fft_window, self.fft_mode, self.fft_scale, reset):
+            row.addWidget(w)
+        row.addStretch(1)
+        v.addLayout(row)
+        v.addWidget(self.spectrum_view, 1)
+        self.fft_box.setVisible(False)
+        return self.fft_box
+
+    def on_cursor_mode(self, idx):
+        self.scope_view.set_cursor_mode(min(idx, 2), max(idx - 2, 0))
+        self.settings.setValue("scope/cursors", idx)
+
+    def on_fft_toggled(self, on):
+        self.fft_box.setVisible(on)
+        if on:
+            self.spectrum_view.reset()
+            self.spectrum_view.set_data(self.scope_view.data)
+        self.settings.setValue("scope/fft", on)
+
+    def on_fft_options(self, *_):
+        sv = self.spectrum_view
+        name = self.fft_window.currentData()
+        if name != sv.window_name:
+            sv.set_window(name)
+        if self.fft_mode.currentText() != sv.acc[0].mode:
+            sv.set_mode(self.fft_mode.currentText())
+        sv.log_f = self.fft_scale.currentIndex() == 1
+        sv.update()
+        for key, w in (("window", self.fft_window), ("mode", self.fft_mode), ("scale", self.fft_scale)):
+            self.settings.setValue("scope/fft_" + key, w.currentIndex())
+
+    def restore_scope_view(self):
+        """Курсори й спектр - як були минулого разу."""
+        def num(key, limit):
+            try:
+                v = int(self.settings.value(key, 0))
+            except (TypeError, ValueError):
+                v = 0
+            return v if 0 <= v < limit else 0
+        self.fft_window.setCurrentIndex(num("scope/fft_window", self.fft_window.count()))
+        self.fft_mode.setCurrentIndex(num("scope/fft_mode", self.fft_mode.count()))
+        self.fft_scale.setCurrentIndex(num("scope/fft_scale", self.fft_scale.count()))
+        self.on_fft_options()
+        self.cursor_box.setCurrentIndex(num("scope/cursors", self.cursor_box.count()))
+        self.fft_btn.setChecked(str(self.settings.value("scope/fft", "false")).lower() == "true")
 
     def build_export_panel(self):
         f, v = T.panel("Експорт захоплення", T.MODE["scope"])
@@ -1221,6 +1692,8 @@ class Main(QMainWindow):
 
     def on_scope(self, d):
         self.scope_view.set_data(d)
+        if self.fft_box.isVisible():
+            self.spectrum_view.set_data(d)
         cfg = self.cfg_cache["v"] if self.cfg_cache else None
         for i in range(2):
             m = self.scope_view.meas[i]
@@ -2162,6 +2635,8 @@ class Main(QMainWindow):
         self.connect_btn.style().unpolish(self.connect_btn)
         self.connect_btn.style().polish(self.connect_btn)
         self.scope_view.connected = on
+        self.spectrum_view.connected = on
+        self.spectrum_view.update()
         self.scope_view.update()
         if not on:
             self.dev_lbl.setText("")
