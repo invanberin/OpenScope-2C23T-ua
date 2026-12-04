@@ -10,7 +10,7 @@ import shutil
 import sys
 
 APP_NAME = "OpenScope-USB-PC"
-APP_VERSION = "2026.12.4"                               # версія програми для ПК (тег pc-v<версія>)
+APP_VERSION = "2026.12.5"                               # версія програми для ПК (тег pc-v<версія>)
 FROZEN = bool(getattr(sys, "frozen", False))
 SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 RES_DIR = getattr(sys, "_MEIPASS", SRC_DIR)            # лише читання
