@@ -29,6 +29,8 @@ and the desktop client) on top of upstream release **v2026.12.4**. The older for
 | Calibration | `CAL:ZERO` over COM starts upstream's baseline calibration (same as a long `AUTO`) | not tested |
 | PC client | [`pc-client/`](pc-client): works with u17 and u2.0; scope cursors, spectrum (FFT), UART / I2C / SPI decoders | simulator and synthetic signals only |
 
+Prebuilt files with SHA256 and flashing steps (u2.0, plus u16 and u17 from `hw-v0.4`): [prebuilt/](prebuilt/README.md).
+
 Building: `tools/build_hw4.sh` (zig 0.13.0) or upstream's `make release`. Tests: [docs/TESTING.md](docs/TESTING.md).
 
 The upstream README follows unchanged.
