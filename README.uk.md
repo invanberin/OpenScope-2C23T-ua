@@ -27,6 +27,32 @@ English: [README.md](README.md).
 >
 > **Напишіть, що вийшло**, — і збої, і успіхи: [docs/TESTING.uk.md](docs/TESTING.uk.md#як-повідомити).
 
+## Допомогти з перевіркою на приладі
+
+Програма сама проводить по [плану перевірки](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.uk.md): налаштовує прилад, міряє, читає
+журнал подій приладу й складає звіт. Від вас — лише фізичні дії (натиснути кнопку, перемкнути USB, під'єднати
+щуп, вимкнути й увімкнути) і відповіді «так/ні», коли треба подивитися або послухати. Потрібні Python 3 і кабель
+USB; для частини кроків — щуп, батарейка 1,5 В, перехідник USB-UART (без них ці кроки можна пропустити).
+
+1. Прошийте прилад ([готові файли й порядок прошивки](https://github.com/invanberin/OpenScope-2C23T-ua/tree/u2.0/prebuilt)), на приладі
+   Налаштування → USB → `COM` або `ДИСК+COM`.
+2. Завантажте вихідники гілки `u2.0` (або [zip](https://github.com/invanberin/OpenScope-2C23T-ua/archive/refs/heads/u2.0.zip)) і встановіть залежності:
+   ```sh
+   git clone -b u2.0 https://github.com/invanberin/OpenScope-2C23T-ua.git
+   cd OpenScope-2C23T-ua/pc-client
+   pip install -r requirements.txt
+   ```
+3. Закрийте 2C23T Control, якщо вона відкрита (вона тримає порт), і запустіть `python3 test_session.py`
+   (у Windows — `python test_session.py`).
+4. Виберіть, яка прошивка прошита, і виконуйте підказки. «п» — пропустити крок, «в» — перервати; наступний
+   запуск запропонує продовжити, зокрема після перепрошивки на u17 або чисту upstream. Калібрування нуля змінює
+   таблицю в приладі, тож програма спершу питає дозволу й зберігає копію.
+5. Наприкінці програма покаже шлях до архіву `.zip` зі звітом — прикріпіть його до
+   [нового issue](https://github.com/invanberin/OpenScope-2C23T-ua/issues/new) (там таблиця результатів, знімки екрана й кадри осцилографа).
+   Перед тим перегляньте його: у журналах можуть бути шляхи з вашим ім'ям користувача й назви портів.
+
+Сам майстер поки перевірено лише на симуляторах, у Windows його не запускали.
+
 ## Що додано до upstream v2026.12.4
 
 | Частина | Зміна | На приладі |
@@ -61,6 +87,7 @@ English: [README.md](README.md).
 
 - Прошивка: `tools/build_hw4.sh` (zig 0.13.0, `pip install ziglang==0.13.0`) або `make release` з upstream.
 - Тести й план перевірки на приладі: [docs/TESTING.uk.md](docs/TESTING.uk.md).
+- Покрокова перевірка на приладі: `pc-client/test_session.py` (див. вище); тести без щупів: `pc-client/autotest.py`.
 - Протокол COM: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 - Програма для ПК **2C23T Control** без встановлення Python (Windows, Linux): [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases) (теги `pc-v*`), опис —
   [pc-client/README-PC.uk.md](pc-client/README-PC.uk.md). З вихідників: `cd pc-client && python openscope_gui.py` (потрібні `PyQt6`, `pyserial`; `numpy` — за

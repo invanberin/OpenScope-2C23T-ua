@@ -27,6 +27,35 @@ All releases: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releas
 > **Please report what you find** — failures and successes alike: see
 > [docs/TESTING.md](docs/TESTING.md#how-to-report).
 
+## Help test it on a device
+
+A script walks you through the [test plan](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md): it sets up the instrument, measures,
+reads the device event log and writes a report. You only do the physical actions (press a key, switch USB,
+connect a probe, power-cycle) and answer yes/no where something has to be seen or heard. You need Python 3 and a
+USB cable; some steps also need a probe, a 1.5 V battery or a USB-UART adapter (those steps can be skipped).
+The prompts are in Ukrainian.
+
+1. Flash the instrument ([prebuilt files and flashing steps](https://github.com/invanberin/OpenScope-2C23T-ua/tree/u2.0/prebuilt)), then on the instrument
+   Settings → USB → `COM` or `DISK+COM`.
+2. Get the `u2.0` branch sources (or the [zip](https://github.com/invanberin/OpenScope-2C23T-ua/archive/refs/heads/u2.0.zip)) and install the dependencies:
+   ```sh
+   git clone -b u2.0 https://github.com/invanberin/OpenScope-2C23T-ua.git
+   cd OpenScope-2C23T-ua/pc-client
+   pip install -r requirements.txt
+   ```
+3. Close 2C23T Control if it is open (it holds the port) and run `python3 test_session.py`
+   (on Windows: `python test_session.py`).
+4. Pick the flashed firmware and follow the prompts. "п" skips a step, "в" stops; the next run offers to resume,
+   also after reflashing u17 or plain upstream. Zero calibration changes the table in the instrument, so the
+   script asks first and saves a copy.
+5. At the end it prints the path of a `.zip` with the report; attach it to a [new issue](https://github.com/invanberin/OpenScope-2C23T-ua/issues/new) (it holds
+   the results table, screenshots and scope captures). Review it first: logs can contain paths with your user
+   name and port names.
+
+The script itself is tested only against simulators and has not been run on Windows.
+
+## What is added to upstream v2026.12.4
+
 | Area | Change on top of upstream v2026.12.4 | On a device |
 |---|---|---|
 | Language | Ukrainian interface (Settings → Language EN/UA); Cyrillic added to upstream's Inter fonts | not tested |
@@ -46,6 +75,7 @@ Desktop client **2C23T Control** for Windows and Linux without installing Python
 Prebuilt files with SHA256 and flashing steps (u2.0, plus u16 and u17 from `hw-v0.4`): [prebuilt/](prebuilt/README.md).
 
 Building: `tools/build_hw4.sh` (zig 0.13.0) or upstream's `make release`. Tests: [docs/TESTING.md](docs/TESTING.md).
+Guided on-device test session: `pc-client/test_session.py` (see above); tests without probes: `pc-client/autotest.py`.
 
 The upstream README follows unchanged.
 
