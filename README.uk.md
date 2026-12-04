@@ -6,6 +6,17 @@
 
 English: [README.md](README.md).
 
+## Найсвіжіші версії
+
+| Що | Версія | Завантажити | На приладі |
+|---|---|---|---|
+| Прошивка, найновіша | **u2.0** (гілка `u2.0`, на upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0) | не перевірено |
+| Прошивка, остання перевірена | **u16** (гілка `hw-v0.4`, на upstream `7dcf996`) | [v2026.10.1-u16](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u16) | перевірено |
+| Прошивка | u17 (гілка `hw-v0.4`) | [v2026.10.1-u17](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u17) | не перевірено |
+| Програма для ПК | **2C23T Control 0.9.0** (Windows, Linux) | [pc-v0.9.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.9.0) | у зібраному вигляді не перевірено |
+
+Усі випуски: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases).
+
 > **Нове: гілка [`u2.0`](https://github.com/invanberin/OpenScope-2C23T-ua/tree/u2.0)** — доповнення форку
 > перенесено на реліз upstream v2026.12.4, а в програмі для ПК з'явилися курсори, FFT і декодери UART / I2C / SPI.
 > **На приладі ще не перевірено**; план тестів і як повідомити: [docs/TESTING.uk.md у u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.uk.md).
@@ -79,7 +90,8 @@ tools/build_hw4.sh            # -> build-zig-hw4/F2C23T-<версія>-HW4.0-080
 
 ## Програма для ПК
 
-`pc-client/` - Python 3 + PyQt6 (Windows і Linux).
+`pc-client/` - **2C23T Control**, Python 3 + PyQt6 (Windows і Linux). Готові збірки для Windows і Linux поточної
+версії (гілка u2.0, працює й з u17): [pc-v0.9.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.9.0).
 
 ```sh
 cd pc-client
