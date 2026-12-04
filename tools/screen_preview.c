@@ -365,7 +365,7 @@ int main(void) {
 
     ui.overlay = UI_OVERLAY_SETTINGS;
     ui.storage_known = 1; ui.storage_total_kb = 8192; ui.storage_free_kb = 7373;
-    for (uint8_t i = 0; i < 6u; ++i) {
+    for (uint8_t i = 0; i < SETTINGS_SELECTABLE_COUNT; ++i) { // fork: + Language, USB
         char name[32];
         ui.settings_row = i;
         draw_settings_menu();

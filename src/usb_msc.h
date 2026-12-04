@@ -14,6 +14,17 @@ typedef enum {
 
 typedef void (*boot_export_progress_fn_t)(uint8_t percent);
 
+// Fork: USB modes. usb_msc_set_mode() before usb_msc_init(); apply_mode()
+// re-enumerates a running device.
+enum {
+    USB_MODE_DISK_COM = 0,
+    USB_MODE_COM = 1,
+    USB_MODE_DISK = 2,
+    USB_MODE_COUNT = 3,
+};
+void usb_msc_set_mode(uint8_t mode);
+void usb_msc_apply_mode(uint8_t mode);
+uint8_t usb_msc_mode(void);
 void usb_msc_init(void);
 void usb_msc_set_enabled(uint8_t enabled);
 void usb_msc_poll(void);

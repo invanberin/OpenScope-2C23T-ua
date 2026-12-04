@@ -288,6 +288,7 @@ int main(void) {
     board_buzzer_init();
 
     lcd_init();
+    usb_msc_set_mode(settings_usb_mode()); // fork: DISK+COM / COM / DISK
     usb_msc_init();
     ui_init();
     lcd_display_on();

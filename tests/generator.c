@@ -62,6 +62,8 @@ void scope_hw_configure_channels(uint8_t tb, uint8_t r0, uint8_t r1,
 void scope_hw_arm(void) {}
 void scope_hw_set_offsets(uint16_t ch1_dac, uint16_t ch2_dac) { (void)ch1_dac; (void)ch2_dac; }
 uint8_t usb_msc_store_screenshot(void) { return 0; }
+static uint8_t applied_usb_mode = 0xFF;
+void usb_msc_apply_mode(uint8_t mode) { applied_usb_mode = mode; }
 screenshot_save_t usb_msc_save_screenshot(void) { return SCREENSHOT_SAVE_ERROR; }
 uint8_t usb_msc_storage_free_kb(uint32_t *free_kb, uint32_t *total_kb) {
     (void)free_kb; (void)total_kb;
@@ -741,6 +743,35 @@ static void test_editor_leading_zeros(void) {
 // A factory reset throws away the calibration as well as the preferences,
 // so it may only happen on a deliberate, confirmed press -- never on AUTO,
 // and never on the key repeat of the press that opened the confirmation.
+// Fork: the USB tile steps the mode at once but re-enumerates only after a
+// pause, so stepping through the values does not drop the port each time.
+static void test_settings_usb_mode(void) {
+    ui.overlay = UI_OVERLAY_SETTINGS;
+    ui.settings_row = SETTINGS_ROW_USB;
+    ui_settings.usb_mode = 0;
+    applied_usb_mode = 0xFF;
+    ui_handle_menu_keys(KEY_OK);
+    ui_handle_menu_keys(KEY_OK);
+    assert(ui_settings.usb_mode == 2u && applied_usb_mode == 0xFF);
+    ui_tick(1000);
+    assert(applied_usb_mode == 0xFF);
+    ui_tick(250);
+    assert(applied_usb_mode == 2u);
+    ui_handle_menu_keys(KEY_OK);
+    assert(ui_settings.usb_mode == 0u);
+    ui_tick(1300);
+    assert(applied_usb_mode == 0u);
+    assert(!strcmp(settings_value_text(SETTINGS_ROW_USB, NULL), "DISK+COM"));
+    {
+        uint8_t fields[UI_REMOTE_SETTINGS_FIELDS];
+        ui_settings.usb_mode = 1;
+        ui_remote_settings(fields);
+        assert(fields[4] == 1u);
+        ui_settings.usb_mode = 0;
+    }
+    ui.overlay = UI_OVERLAY_NONE;
+}
+
 static void test_settings_factory_reset(void) {
     setup();
     unsigned resets_before = factory_resets;
@@ -911,6 +942,7 @@ int main(void) {
     test_bode_units();
     test_mode_menu_keys();
     test_settings_export();
+    test_settings_usb_mode();
     test_settings_factory_reset();
     test_editor_leading_zeros();
     test_card_texts();

@@ -444,6 +444,7 @@ static void ui_settings_copy(settings_state_t *dst, const settings_state_t *src)
     dst->last_screen = src->last_screen;
     dst->sleep_enabled = src->sleep_enabled;
     dst->ui_language = src->ui_language;
+    dst->usb_mode = src->usb_mode;
     dst->scope_timebase = src->scope_timebase;
     dst->scope_display = src->scope_display;
     dst->scope_cursor_mode = src->scope_cursor_mode;
@@ -534,8 +535,9 @@ enum {
     SETTINGS_ROW_BOOT_EXPORT = 4,
     SETTINGS_ROW_RESET = 5,
     SETTINGS_ROW_LANGUAGE = 6, // fork; after the upstream rows so their numbers stay
-    SETTINGS_ROW_INFO = 7,
-    SETTINGS_ROW_COUNT = 8,
+    SETTINGS_ROW_USB = 7,      // fork
+    SETTINGS_ROW_INFO = 8,
+    SETTINGS_ROW_COUNT = 9,
     SETTINGS_SELECTABLE_COUNT = SETTINGS_ROW_INFO,
     SETTINGS_BOOT_EXPORT_ROW = SETTINGS_ROW_BOOT_EXPORT,
     SETTINGS_GRID_COLUMNS = 3,
@@ -726,6 +728,12 @@ static const char *const startup_labels[] = {"MENU", "DMM", "SCOPE", "GEN"};
 static const char *const beep_level_labels[] = {"OFF", "LOW", "MEDIUM", "HIGH", "MAX"};
 static const char *const brightness_level_labels[] = {"DIM", "LOW", "MEDIUM", "HIGH", "BRIGHT"};
 static const char *const sleep_labels[] = {"OFF", "10 MIN", "20 MIN", "30 MIN"};
+// Fork: USB modes (usb_msc.h). The new mode is applied after a pause, so
+// stepping through the values does not re-enumerate at every key press.
+static const char *const usb_mode_labels[] = {"DISK+COM", "COM", "DISK"};
+static const char *const usb_mode_values[] = {"Disk+COM", "COM", "Disk"};
+enum { USB_MODE_APPLY_DELAY_MS = 1200 };
+static uint16_t usb_mode_apply_ms;
 static const uint8_t beep_level_percent[SETTINGS_LEVEL_COUNT] = {0, 10, 50, 75, 100};
 static const uint8_t brightness_level_percent[SETTINGS_LEVEL_COUNT] = {20, 40, 60, 80, 100};
 
@@ -7306,6 +7314,9 @@ static const char *settings_value_text(uint8_t row, char out[12]) {
     if (row == SETTINGS_ROW_LANGUAGE) {
         return ui_settings.ui_language ? "UKRAINIAN" : "ENGLISH";
     }
+    if (row == SETTINGS_ROW_USB) {
+        return usb_mode_labels[ui_settings.usb_mode < SETTINGS_USB_COUNT ? ui_settings.usb_mode : 0u];
+    }
     if (row == SETTINGS_ROW_RESET) {
         // Seven characters, so it is drawn at the same size as the values
         // on the tiles beside it; "DEFAULTS" was one too many and dropped
@@ -7583,11 +7594,12 @@ static void draw_settings_reset_overlay(void) {
 // ---------------------------------------------------------------------------
 
 static const char *const settings_tile_labels[] = {
-    "Beep", "Display", "Start", "Sleep", "Bootloader", "Reset", "Language",
+    "Beep", "Display", "Start", "Sleep", "Bootloader", "Reset", "Language", "USB",
 };
 static const char *const settings_tile_icons[] = {
     ICON_BEEP_MD, ICON_DISPLAY_MD, ICON_START_MD, ICON_SLEEP_MD, ICON_EXPORT_MD, ICON_RESET_MD,
     0, // Language: the box shows "EN" / "UA" instead of an icon
+    ICON_USB_SM,
 };
 
 // Sentence case for the upper-case setting values: "MEDIUM" -> "Medium".
@@ -7618,6 +7630,10 @@ static void settings_display_value(uint8_t row, char out[24]) {
         ui_text_copy(out, ui_settings.ui_language ? "\xD0\xA3\xD0\xBA\xD1\x80\xD0\xB0\xD1\x97\xD0\xBD\xD1\x81\xD1\x8C\xD0\xBA\xD0\xB0" : "English", 24);
         return;
     }
+    if (row == SETTINGS_ROW_USB) {
+        ui_text_copy(out, usb_mode_values[ui_settings.usb_mode < SETTINGS_USB_COUNT ? ui_settings.usb_mode : 0u], 24);
+        return;
+    }
     raw = settings_value_text(row, scratch);
     ui_text_copy(out, raw, 16);
     for (uint8_t i = 1; out[i]; ++i) {
@@ -7642,26 +7658,35 @@ static void draw_settings_tile(uint8_t row, uint16_t x, uint16_t y, uint16_t w, 
         gfx_round_rect(x, y, w, h, 12, bg, D_BG);
     }
     gfx_round_rect((uint16_t)(x + 9u), (uint16_t)(y + 9u), 24, 24, 7, selected ? accent : tint, bg);
-    if (settings_tile_icons[row]) {
+    if (row == SETTINGS_ROW_USB) {
+        // Only a small USB icon exists: centre it in the 24 px box.
+        uint16_t iw = gfx_text_width(&font_icons, ICON_USB_SM);
+        gfx_text((int16_t)(x + 9u + (24u - iw) / 2u), (int16_t)(y + 15u), &font_icons, ICON_USB_SM,
+                 selected ? D_BG : accent, selected ? accent : tint);
+    } else if (settings_tile_icons[row]) {
         gfx_text((int16_t)(x + 13u), (int16_t)(y + 13u), &font_icons, settings_tile_icons[row],
                  selected ? D_BG : accent, selected ? accent : tint);
     } else {
         gfx_text_center((int16_t)(x + 9u), (int16_t)(y + 15u), 24, &font_small,
                         ui_settings.ui_language ? "UA" : "EN", selected ? D_BG : accent, selected ? accent : tint);
     }
-    gfx_text((int16_t)(x + 39u), (int16_t)(y + 14u), &font_small, settings_tile_labels[row], D_MUTED, bg);
+    // Fork: 2 px further left on the narrower tiles, so "Language" fits.
+    gfx_text((int16_t)(x + (w < 98u ? 37u : 39u)), (int16_t)(y + 14u), &font_small, settings_tile_labels[row],
+             D_MUTED, bg);
 
     settings_display_value(row, value);
     {
         // Fork: a value that would run into the level meter (some Ukrainian
         // words are longer than the English ones) is drawn in the small font.
+        // Also on the narrower tiles of the third row.
         const lcd_font_t *font = &font_medium;
+        uint16_t room = (uint16_t)(w - 10u - 4u);
         if (row == 0u || row == 1u) {
             uint16_t bars = row == 0u ? (uint16_t)(SETTINGS_LEVEL_COUNT - 1u) : (uint16_t)SETTINGS_LEVEL_COUNT;
-            uint16_t room = (uint16_t)(w - 12u - (bars - 1u) * 6u - 4u - 10u - 3u);
-            if (gfx_text_width(font, value) > room) {
-                font = &font_small;
-            }
+            room = (uint16_t)(w - 12u - (bars - 1u) * 6u - 4u - 10u - 3u);
+        }
+        if (gfx_text_width(font, value) > room) {
+            font = &font_small;
         }
         gfx_text((int16_t)(x + 10u), (int16_t)(y + (font == &font_small ? 38u : 35u)), font, value,
                  selected ? accent : D_TEXT, bg);
@@ -7681,32 +7706,33 @@ static void draw_settings_tile(uint8_t row, uint16_t x, uint16_t y, uint16_t w, 
     }
 }
 
-// Firmware with its hardware revision on the left; battery voltage and free USB
-// space on the right. The voltage is there to check the battery reading (a
-// full Li-ion cell reads about 4.20 V).
-// Fork: the card sits beside the Language tile, 201 px instead of 304, so it
-// drops the info icon and stacks both sides in three short lines.
+// Firmware version, hardware revision, battery voltage and free USB space.
+// The voltage is there to check the battery reading (a full Li-ion cell
+// reads about 4.20 V).
+// Fork: the card shares the third row with the Language and USB tiles, so
+// it is 132 px wide: three lines of values, with icons instead of labels.
 static void draw_settings_info(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     char storage[32];
     char volts[12];
-    int16_t right = (int16_t)(x + w - 10u);
+    int16_t left;
+    int16_t right = (int16_t)(x + w - 9u);
+    uint16_t pw;
 
     gfx_round_rect(x, y, w, h, 12, D_CARD, D_BG);
-    (void)gfx_text((int16_t)(x + 10u), (int16_t)(y + 6u), &font_small, "Firmware", D_MUTED, D_CARD);
-    gfx_text((int16_t)(x + 10u), (int16_t)(y + 20u), &font_small, FIRMWARE_VERSION_TEXT, D_TEXT, D_CARD);
-    {
-        int16_t left;
-        uint16_t pw = (uint16_t)(gfx_text_width(&font_small, hardware_revision_text()) + 12u);
-        dmm_draw_pill((int16_t)(x + 9u + pw), (uint16_t)(y + 34u), hardware_revision_text(),
-                      D_SETTINGS_TINT, D_SETTINGS, D_CARD, &left);
-    }
+    gfx_text((int16_t)(x + 9u), (int16_t)(y + 5u), &font_small, FIRMWARE_VERSION_TEXT, D_TEXT, D_CARD);
+
+    pw = (uint16_t)(gfx_text_width(&font_small, hardware_revision_text()) + 12u);
+    dmm_draw_pill((int16_t)(x + 8u + pw), (uint16_t)(y + 20u), hardware_revision_text(),
+                  D_SETTINGS_TINT, D_SETTINGS, D_CARD, &left);
+    format_millivolts(battery_millivolts(), volts);
+    gfx_text_right(right, (int16_t)(y + 21u), &font_small, volts, D_SUB, D_CARD);
 
 #if BATTERY_REF_PROBE
     // Test build: the battery measured against VINTRV next to the ratiometric value.
-    const char *right_label = "Ref";
-    format_millivolts(battery_reference_millivolts(), storage);
+    ui_text_copy(storage, "Ref ", sizeof(storage));
+    format_millivolts(battery_reference_millivolts(), volts);
+    ui_text_append(storage, volts, sizeof(storage));
 #else
-    const char *right_label = "USB drive";
     if (!ui.storage_known || !ui.storage_total_kb) {
         ui_text_copy(storage, "Storage --", sizeof(storage));
     } else {
@@ -7719,26 +7745,24 @@ static void draw_settings_info(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
         ui_text_append(storage, i18n_tr(" MB free"), sizeof(storage));
     }
 #endif
-    gfx_text_right(right, (int16_t)(y + 6u), &font_small, right_label, D_MUTED, D_CARD);
-    gfx_text_right(right, (int16_t)(y + 20u), &font_small, storage, D_SUB, D_CARD);
-    format_millivolts(battery_millivolts(), volts);
-    gfx_text_right(right, (int16_t)(y + 35u), &font_small, volts, D_SUB, D_CARD);
-    gfx_text_right((int16_t)(right - (int16_t)gfx_text_width(&font_small, volts) - 6), (int16_t)(y + 35u),
-                   &font_small, "Battery", D_MUTED, D_CARD);
+    dmm_icon((int16_t)(x + 9u), (int16_t)(y + 38u), ICON_STORAGE_SM, D_MUTED, D_CARD);
+    gfx_text((int16_t)(x + 24u), (int16_t)(y + 37u), &font_small, storage, D_SUB, D_CARD);
     (void)h;
 }
 
 static void draw_settings_menu(void) {
     lcd_rect(0, 0, LCD_WIDTH, LCD_HEIGHT, D_BG);
     ui_draw_status_bar("Settings", D_SETTINGS);
-    for (uint8_t row = 0; row < SETTINGS_ROW_INFO; ++row) {
+    for (uint8_t row = 0; row < SETTINGS_ROW_LANGUAGE; ++row) {
         uint8_t col = (uint8_t)(row % SETTINGS_GRID_COLUMNS);
         uint8_t line = (uint8_t)(row / SETTINGS_GRID_COLUMNS);
         draw_settings_tile(row, (uint16_t)(8u + col * 103u), (uint16_t)(28u + line * 60u), 98, 54);
     }
-    // Fork: the Language tile takes the first cell of the third row, so the
-    // info card moves over beside it.
-    draw_settings_info(111, 148, 201, 54);
+    // Fork: the third row holds two narrower tiles, Language and USB, and
+    // the info card beside them (89 + 5 + 73 + 5 + 132 = 304).
+    draw_settings_tile(SETTINGS_ROW_LANGUAGE, 8, 148, 89, 54);
+    draw_settings_tile(SETTINGS_ROW_USB, 102, 148, 73, 54);
+    draw_settings_info(180, 148, 132, 54);
     ui_draw_key_hints(214, "move",
                       (ui.settings_row == SETTINGS_BOOT_EXPORT_ROW || ui.settings_row == SETTINGS_ROW_RESET) ?
                       "open" : "change", "back");
@@ -10065,6 +10089,9 @@ static void settings_adjust_current(int8_t dir) {
         cycle_u8(&ui_settings.sleep_enabled, SETTINGS_SLEEP_COUNT, dir);
         ui.sleep_ms = 0;
         ui.sleep_due = 0;
+    } else if (ui.settings_row == SETTINGS_ROW_USB) {
+        cycle_u8(&ui_settings.usb_mode, SETTINGS_USB_COUNT, dir);
+        usb_mode_apply_ms = USB_MODE_APPLY_DELAY_MS;
     } else if (ui.settings_row == SETTINGS_ROW_LANGUAGE) {
         cycle_u8(&ui_settings.ui_language, SETTINGS_LANGUAGE_COUNT, dir);
         i18n_set_language(ui_settings.ui_language);
@@ -11443,6 +11470,15 @@ static void ui_reset_hold_tick(uint32_t elapsed_ms) {
 void ui_tick(uint32_t elapsed_ms) {
     uint8_t rendered = 0;
 
+    if (usb_mode_apply_ms) {
+        if (elapsed_ms >= usb_mode_apply_ms) {
+            usb_mode_apply_ms = 0;
+            dlog(DLOG_USB_MODE, ui_settings.usb_mode);
+            usb_msc_apply_mode(ui_settings.usb_mode);
+        } else {
+            usb_mode_apply_ms = (uint16_t)(usb_mode_apply_ms - elapsed_ms);
+        }
+    }
 
     if (keys_injected) {
         uint32_t events = keys_injected;
@@ -12124,8 +12160,8 @@ void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]) {
     out[1] = ui_settings.brightness_level;
     out[2] = ui_settings.startup_screen;
     out[3] = ui_settings.sleep_enabled;
-    out[4] = 0; // u2.0: USB mode and scope averaging are not ported yet
-    out[5] = ui_settings.ui_language;
+    out[4] = ui_settings.usb_mode;
+    out[5] = ui_settings.ui_language; // u2.0: scope averaging is not ported yet
     out[6] = 0;
 }
 

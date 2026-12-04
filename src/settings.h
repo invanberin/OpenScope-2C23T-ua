@@ -36,6 +36,7 @@ enum {
     SETTINGS_BODE_MIN_STEPS = 10,
     SETTINGS_BODE_MAX_STEPS = 80,
     SETTINGS_LANGUAGE_COUNT = 2, // 0 = English, 1 = Ukrainian
+    SETTINGS_USB_COUNT = 3,      // 0 = DISK+COM, 1 = COM only, 2 = DISK only (usb_msc.h)
 };
 
 enum {
@@ -103,12 +104,14 @@ typedef struct {
     uint32_t bode_stop_hz;
     uint8_t bode_steps;
     uint8_t ui_language;         // fork: SETTINGS_LANGUAGE_COUNT values
+    uint8_t usb_mode;            // fork: SETTINGS_USB_COUNT values
 
 } settings_state_t;
 
 uint8_t settings_load(settings_state_t *settings);
 void settings_note(const settings_state_t *settings);
 uint8_t settings_load_dmm_mode(uint8_t *mode);
+uint8_t settings_usb_mode(void);
 void settings_note_dmm_mode(uint8_t mode);
 void settings_flush(void);
 void settings_factory_reset(void);

@@ -91,31 +91,70 @@ enum MscState {
     MSC_DISCARD_OUT_DATA,
 };
 
-static const uint8_t usb_device_desc[] = {
-    18, 1, 0x00, 0x02, 0xEF, 0x02, 0x01, USB_EP0_SIZE,
-    0x3C, 0x2E, 0x20, 0x57, 0x00, 0x02, 1, 2, 3, 1,
+// Fork (from u17): three USB modes, picked in Settings.
+//   0: DISK+COM - upstream's composite device, byte for byte (PID 0x5720);
+//   1: COM      - the serial port alone (interfaces 0 and 1, PID 0x5722);
+//   2: DISK     - the drive alone (interface 0, PID 0x5723).
+// Each mode has its own PID so Windows does not reuse a driver binding made
+// for another set of interfaces. The PC client looks for 0x5722.
+static uint8_t usb_mode;
+
+#define USB_DEV_DESC(cls, sub, proto, pid_lo) \
+    18, 1, 0x00, 0x02, (cls), (sub), (proto), USB_EP0_SIZE, 0x3C, 0x2E, (pid_lo), 0x57, 0x00, 0x02, 1, 2, 3, 1
+
+static const uint8_t usb_device_desc_tab[USB_MODE_COUNT][18] = {
+    {USB_DEV_DESC(0xEF, 0x02, 0x01, 0x20)},
+    {USB_DEV_DESC(0x02, 0x00, 0x00, 0x22)},
+    {USB_DEV_DESC(0x00, 0x00, 0x00, 0x23)},
 };
 
-static const uint8_t usb_config_desc[] = {
+#define USB_MSC_IF(num) \
+    9, 4, (num), 0, 2, 0x08, 0x06, 0x50, 0, \
+    7, 5, 0x81, 0x02, USB_EP1_SIZE, 0, 0, \
+    7, 5, 0x01, 0x02, USB_EP1_SIZE, 0, 0
+
+#define USB_CDC_IFS(comm, data) \
+    9, 4, (comm), 0, 1, 0x02, 0x02, 0x01, 0, \
+    5, 0x24, 0x00, 0x10, 0x01, \
+    5, 0x24, 0x01, 0x00, (data), \
+    4, 0x24, 0x02, 0x02, \
+    5, 0x24, 0x06, (comm), (data), \
+    7, 5, 0x82, 0x03, USB_EP2_SIZE, 0, 16, \
+    9, 4, (data), 0, 2, 0x0A, 0x00, 0x00, 0, \
+    7, 5, 0x83, 0x02, USB_EP3_SIZE, 0, 0, \
+    7, 5, 0x03, 0x02, USB_EP3_SIZE, 0, 0
+
+static const uint8_t usb_config_desc_combo[] = {
     9, 2, 98, 0, 3, 1, 0, 0x80, 50,
-    9, 4, 0, 0, 2, 0x08, 0x06, 0x50, 0,
-    7, 5, 0x81, 0x02, USB_EP1_SIZE, 0, 0,
-    7, 5, 0x01, 0x02, USB_EP1_SIZE, 0, 0,
+    USB_MSC_IF(0),
     8, 0x0B, 1, 2, 0x02, 0x02, 0x01, 0,
-    9, 4, 1, 0, 1, 0x02, 0x02, 0x01, 0,
-    5, 0x24, 0x00, 0x10, 0x01,
-    5, 0x24, 0x01, 0x00, 2,
-    4, 0x24, 0x02, 0x02,
-    5, 0x24, 0x06, 1, 2,
-    7, 5, 0x82, 0x03, USB_EP2_SIZE, 0, 16,
-    9, 4, 2, 0, 2, 0x0A, 0x00, 0x00, 0,
-    7, 5, 0x83, 0x02, USB_EP3_SIZE, 0, 0,
-    7, 5, 0x03, 0x02, USB_EP3_SIZE, 0, 0,
+    USB_CDC_IFS(1, 2),
+};
+
+static const uint8_t usb_config_desc_com[] = {
+    9, 2, 67, 0, 2, 1, 0, 0x80, 50,
+    USB_CDC_IFS(0, 1),
+};
+
+static const uint8_t usb_config_desc_disk[] = {
+    9, 2, 32, 0, 1, 1, 0, 0x80, 50,
+    USB_MSC_IF(0),
+};
+
+_Static_assert(sizeof(usb_config_desc_combo) == 98, "combo config length");
+_Static_assert(sizeof(usb_config_desc_com) == 67, "com config length");
+_Static_assert(sizeof(usb_config_desc_disk) == 32, "disk config length");
+
+static const uint8_t *const usb_config_desc_tab[USB_MODE_COUNT] = {
+    usb_config_desc_combo, usb_config_desc_com, usb_config_desc_disk,
+};
+static const uint8_t usb_config_desc_len[USB_MODE_COUNT] = {
+    sizeof(usb_config_desc_combo), sizeof(usb_config_desc_com), sizeof(usb_config_desc_disk),
 };
 
 static const uint8_t usb_lang_desc[] = {4, 3, 0x09, 0x04};
 static const char usb_manufacturer[] = "F2C23T";
-static const char usb_product[] = "Runtime Storage";
+static const char *const usb_product_tab[USB_MODE_COUNT] = {"Runtime Storage", "OpenScope COM", "OpenScope Storage"};
 static const char usb_serial[] = "0001";
 
 static volatile enum UsbEp0State ep0_state;
@@ -409,7 +448,7 @@ static uint16_t make_string_desc(uint8_t index) {
     if (index == 1) {
         s = usb_manufacturer;
     } else if (index == 2) {
-        s = usb_product;
+        s = usb_product_tab[usb_mode];
     } else if (index == 3) {
         s = usb_serial;
     } else {
@@ -2708,7 +2747,8 @@ void usb_cdc_send_dmm(const char *mode, const char *val, const char *unit, uint8
 }
 
 uint8_t usb_cdc_is_configured(void) {
-    return usb_configured && !usb_suspended;
+    // Fork: in DISK mode the host has no serial port to read from.
+    return usb_configured && !usb_suspended && usb_mode != USB_MODE_DISK;
 }
 
 // --- line-protocol API (usb_cdc.h) ----------------------------------------------------------
@@ -2836,9 +2876,9 @@ static void usb_handle_setup(const uint8_t *setup) {
     switch (req) {
     case 0x06:
         if ((value >> 8) == 1u) {
-            ep0_send(usb_device_desc, sizeof(usb_device_desc), len);
+            ep0_send(usb_device_desc_tab[usb_mode], 18, len);
         } else if ((value >> 8) == 2u) {
-            ep0_send(usb_config_desc, sizeof(usb_config_desc), len);
+            ep0_send(usb_config_desc_tab[usb_mode], usb_config_desc_len[usb_mode], len);
         } else if ((value >> 8) == 3u) {
             n = make_string_desc((uint8_t)value);
             if (n) {
@@ -3042,6 +3082,31 @@ void usb_msc_set_enabled(uint8_t enabled) {
     cdc_rx_head = cdc_rx_tail = 0;
     cdc_rx_stalled = 0;
     msc_abort_transfer();
+}
+
+void usb_msc_set_mode(uint8_t mode) {
+    usb_mode = mode < USB_MODE_COUNT ? mode : USB_MODE_DISK_COM;
+}
+
+uint8_t usb_msc_mode(void) {
+    return usb_mode;
+}
+
+// Switch modes while running: drop off the bus, give the host time to see
+// the device go, and come back with the other descriptors.
+void usb_msc_apply_mode(uint8_t mode) {
+    if (mode >= USB_MODE_COUNT || (mode == usb_mode && usb_ready)) {
+        return;
+    }
+    if (usb_ready) {
+        (void)raw_write_flush();
+        REG32(USB_BASE + 0x40u) |= 2u;
+        REG32(USB_BASE + 0x60u) |= 2u;
+        usb_msc_set_enabled(0);
+        delay_ms(400);
+    }
+    usb_mode = mode;
+    usb_msc_set_enabled(1);
 }
 
 void usb_msc_poll(void) {
