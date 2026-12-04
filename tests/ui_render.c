@@ -60,6 +60,11 @@ void usb_cdc_send_dmm(const char *mode, const char *val, const char *unit, uint8
     (void)mode; (void)val; (void)unit; (void)valid;
 }
 uint8_t arb_scan_files(void) { return 0; }
+uint8_t usb_msc_storage_free_kb(uint32_t *free_kb, uint32_t *total_kb) {
+    if (free_kb) *free_kb = 0;
+    if (total_kb) *total_kb = 0;
+    return 0;
+}
 void scope_hw_arm(void) {}
 void siggen_set_arb_waveform(const uint8_t *samples, uint16_t count) { (void)samples; (void)count; }
 
