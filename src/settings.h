@@ -35,6 +35,7 @@ enum {
     SETTINGS_SIGGEN_FM_SOURCE_COUNT = 3, // 0 = SINE, 1 = TRIANGLE, 2 = SQUARE
     SETTINGS_BODE_MIN_STEPS = 10,
     SETTINGS_BODE_MAX_STEPS = 80,
+    SETTINGS_LANGUAGE_COUNT = 2, // 0 = English, 1 = Ukrainian
 };
 
 enum {
@@ -101,6 +102,7 @@ typedef struct {
     uint32_t bode_start_hz;
     uint32_t bode_stop_hz;
     uint8_t bode_steps;
+    uint8_t ui_language;         // fork: SETTINGS_LANGUAGE_COUNT values
 
 } settings_state_t;
 

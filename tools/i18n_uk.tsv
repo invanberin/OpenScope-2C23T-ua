@@ -1,0 +1,168 @@
+# Переклад інтерфейсу: <англійський текст точно як у коді><TAB><український>.
+# Підставляється під час малювання (gfx_text), лише для точного збігу всього рядка.
+# Одиниці, назви каналів і короткі позначки осцилографа (CH1, TRIG, RUN, V/DIV...) не перекладаються.
+# Після зміни: python3 tools/gen_i18n.py
+# --- головне меню і заголовки
+Menu	Меню
+Multimeter	Мультиметр
+Oscilloscope	Осцилограф
+Scope	Осцилограф
+Signal Generator	Генератор сигналів
+Generator	Генератор
+Settings	Налаштування
+Volts, ohms, current	Вольти, оми, струм
+2 channels, FFT, math	2 канали, FFT, A+B
+Waves, sweep, CSV	Сигнали, свіп, CSV
+Display, sound, storage	Екран, звук, пам’ять
+# --- підказки клавіш
+move	рух
+change	змінити
+back	назад
+open	відкрити
+choose	вибір
+off	вимк.
+# --- налаштування
+Beep	Звук
+Display	Екран
+Start	Старт
+Sleep	Сон
+Bootloader	Резерв
+Reset	Скидання
+Language	Мова
+English	English
+Off	Вимк.
+On	Увімк.
+Low	Низька
+Medium	Середня
+High	Висока
+Max	Макс.
+Dim	Тьмяна
+Bright	Яскрава
+10 min	10 хв
+20 min	20 хв
+30 min	30 хв
+Export	Експорт
+Factory	Заводські
+Firmware	Прошивка
+Battery	Батарея
+USB drive	USB-диск
+Storage --	Пам’ять --
+ MB free	 МБ вільно
+Factory reset	Скидання налаштувань
+All settings and calibration will be lost.	Усі налаштування й калібрування зникнуть.
+Screenshots and captures are kept.	Знімки екрана й записи залишаться.
+Hold 2 s to reset	Утримуйте 2 с
+Cancel	Скасувати
+Export bootloader	Експорт завантажувача
+% - reading and verifying	% — читання й перевірка
+Saved and verified	Збережено й перевірено
+Replaces any existing backup.	Замінить наявну копію.
+Backup verify error	Помилка перевірки копії
+Bootloader is read-protected	Завантажувач захищено від читання
+Invalid bootloader vectors	Хибні вектори завантажувача
+Not enough free space	Замало вільного місця
+Storage write error	Помилка запису
+Storage busy - try again	Пам’ять зайнята — повторіть
+The PC is reading it - try again	ПК читає диск — повторіть
+Eject the USB drive on the PC first.	Спершу вийміть USB-диск на ПК.
+Delete IMG files from the PC	Видаліть файли IMG з ПК
+Too many files	Забагато файлів
+# --- знімки екрана і пам’ять
+Screenshot	Знімок екрана
+Saved to USB drive	Збережено на USB-диск
+Saving to USB drive	Збереження на USB-диск
+Save error	Помилка збереження
+No USB drive	Немає USB-диска
+Drive busy	Диск зайнятий
+Drive full	Диск заповнено
+# --- мультиметр
+DC Voltage	Постійна напруга
+AC Voltage	Змінна напруга
+DC Current (High)	Пост. струм (A)
+DC Current (Low)	Пост. струм (мА)
+AC Current (High)	Змін. струм (A)
+AC Current (Low)	Змін. струм (мА)
+Resistance	Опір
+Capacitance	Ємність
+Diode / Continuity	Діод / прозвонка
+Continuity	Прозвонка
+Temperature	Температура
+Live Wire	Пошук фази
+No live wire	Фази немає
+Touch the red probe to the wire	Червоним щупом до дроту
+Detected	Виявлено
+Detecting	Пошук
+Auto Detect	Автовибір
+Auto	Авто
+HIGH VOLTAGE	ВИСОКА НАПРУГА
+CAUTION	УВАГА
+Baseline calibration	Калібрування нуля
+Baseline saved.	Нуль збережено.
+Not saved. Check input ground.	Не збережено. Перевірте GND.
+Ground inputs. MENU cancels.	Входи на GND. MENU — вихід
+Confirm with a voltage reading	Перевірте вольтметром
+fraction of range	частка діапазону
+# --- генератор
+Sine	Синус
+Square	Меандр
+Triangle	Трикутник
+Sawtooth	Пилка
+Half wave	Півхвиля
+Full wave	Повна хвиля
+Step up	Сходи вгору
+Step down	Сходи вниз
+Exp rise	Експ. зріст
+Exp fall	Експ. спад
+Multi-audio	Мультиаудіо
+Lorentz	Лоренц
+Noise	Шум
+Arbitrary	Довільна
+Sweep	Свіп
+Sweep and modulation	Свіп і модуляція
+Sweep done	Свіп завершено
+Sweep time	Час свіпу
+Start freq	Поч. частота
+Stop freq	Кін. частота
+FM freq	Частота FM
+FM wave	Форма FM
+Freq	Частота
+Linear	Лінійний
+Log	Лог.
+Steps	Кроки
+Running	Працює
+Start again	Почати знову
+Bode plot	Діаграма Боде
+Plot	Графік
+# --- осцилограф: меню математики і FFT
+Math	Математика
+Analytical / Math	Аналіз / математика
+Operation	Операція
+FFT display	Показ FFT
+FFT window	Вікно FFT
+Normal	Звичайний
+Averaging	Усереднення
+Max hold	Утрим. макс.
+Peak	Пік
+Hide traces	Сховати сигнали
+None	Немає
+All	Усі
+Rectangle	Прямокутне
+Hann	Ганн
+Hamming	Хеммінг
+Blackman	Блекман
+Waiting for trigger	Очікування запуску
+# --- запуск, оновлення
+Starting FPGA	Запуск FPGA
+Firmware update	Оновлення прошивки
+READY TO FLASH	ГОТОВО ДО ПРОШИВКИ
+FLASHING	ПРОШИВАННЯ
+RECEIVING	ПРИЙОМ
+NO FILE	НЕМАЄ ФАЙЛУ
+FILE TOO LARGE	ФАЙЛ ЗАВЕЛИКИЙ
+NOT A FIRMWARE FILE	ЦЕ НЕ ФАЙЛ ПРОШИВКИ
+FLASH WRITE FAILED	ПОМИЛКА ЗАПИСУ FLASH
+TRANSFER INCOMPLETE	ПЕРЕДАЧУ НЕ ЗАВЕРШЕНО
+UPDATE ERROR	ПОМИЛКА ОНОВЛЕННЯ
+LOGO BACKUP FAILED	ЛОГО НЕ ЗБЕРЕЖЕНО
+ KB received	 КБ отримано
+BATTERY TOO LOW	БАТАРЕЯ РОЗРЯДЖЕНА

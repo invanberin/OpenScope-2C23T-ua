@@ -86,7 +86,7 @@ LDFLAGS := \
 	-Wl,--gc-sections \
 	-Wl,-Map,$(BUILD)/$(PROJECT).map
 
-SRCS := src/startup.c src/board.c src/display.c src/font.c src/dmm.c src/dmm_text.c src/dmm_stats.c src/battery_calc.c src/hold_confirm.c src/ui_text.c src/ui_status.c src/scope_overlay.c src/settings.c src/fpga.c src/scope.c src/siggen.c src/fw_update.c src/screenshot.c src/w25q.c src/usb_msc.c src/remote.c src/debuglog.c src/bootloader.c src/ui.c src/main.c src/fft.c src/arb_csv.c src/gfx.c src/ui_fonts.c
+SRCS := src/startup.c src/board.c src/display.c src/font.c src/dmm.c src/dmm_text.c src/dmm_stats.c src/battery_calc.c src/hold_confirm.c src/ui_text.c src/ui_status.c src/scope_overlay.c src/settings.c src/fpga.c src/scope.c src/siggen.c src/fw_update.c src/screenshot.c src/w25q.c src/usb_msc.c src/remote.c src/debuglog.c src/bootloader.c src/ui.c src/main.c src/fft.c src/arb_csv.c src/gfx.c src/ui_fonts.c src/i18n.c
 ifeq ($(HW_TARGET_HW40),1)
 FPGA_IMAGE := src/fpga_bitstream_hw4.c
 else
@@ -112,7 +112,7 @@ HOST_TEST_BINS := $(BUILD_ROOT)/tests/bootloader-old $(BUILD_ROOT)/tests/bootloa
                   $(BUILD_ROOT)/tests/fpga_timing-old $(BUILD_ROOT)/tests/fpga_timing-hw4 \
                   $(BUILD_ROOT)/tests/fpga_timing-hw4-stockread \
                   $(BUILD_ROOT)/tests/ui_render-old $(BUILD_ROOT)/tests/ui_render-hw4 \
-                  $(BUILD_ROOT)/tests/gfx $(BUILD_ROOT)/tests/lcd-roll $(BUILD_ROOT)/tests/lcd-quiet $(BUILD_ROOT)/tests/runtime-timing $(BUILD_ROOT)/tests/runtime-timing-hw4 \
+                  $(BUILD_ROOT)/tests/gfx $(BUILD_ROOT)/tests/i18n $(BUILD_ROOT)/tests/lcd-roll $(BUILD_ROOT)/tests/lcd-quiet $(BUILD_ROOT)/tests/runtime-timing $(BUILD_ROOT)/tests/runtime-timing-hw4 \
                   $(BUILD_ROOT)/tests/keys-old $(BUILD_ROOT)/tests/keys-hw4 \
                   $(BUILD_ROOT)/tests/fw_update-old $(BUILD_ROOT)/tests/fw_update-hw4 \
                   $(BUILD_ROOT)/tests/w25q-old $(BUILD_ROOT)/tests/w25q-hw4 \
@@ -169,6 +169,7 @@ test: $(HOST_TEST_BINS) $(BUILD_ROOT)/tests/ring-trigger $(BUILD_ROOT)/tests/fpg
 	$(BUILD_ROOT)/tests/ui_render-old
 	$(BUILD_ROOT)/tests/ui_render-hw4
 	$(BUILD_ROOT)/tests/gfx
+	$(BUILD_ROOT)/tests/i18n
 	$(BUILD_ROOT)/tests/lcd-roll
 	$(BUILD_ROOT)/tests/lcd-quiet
 	$(BUILD_ROOT)/tests/runtime-timing
@@ -191,9 +192,9 @@ $(BUILD_ROOT)/tests/bootloader_export-old $(BUILD_ROOT)/tests/bootloader_export-
 	@mkdir -p $(dir $@)
 	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=$(if $(filter %-hw4,$@),1,0) -DAPP_BASE_ADDR=$(if $(filter %-hw4,$@),0x08007000u,0x08008000u) $< $(HOST_TEST_LINK) -o $@
 
-$(BUILD_ROOT)/tests/generator-old $(BUILD_ROOT)/tests/generator-hw4: tests/generator.c src/ui.c src/siggen.c src/siggen.h src/fft.c src/settings.h src/fpga.h src/gfx.c src/ui_fonts.c
+$(BUILD_ROOT)/tests/generator-old $(BUILD_ROOT)/tests/generator-hw4: tests/generator.c src/ui.c src/siggen.c src/siggen.h src/fft.c src/settings.h src/fpga.h src/gfx.c src/ui_fonts.c src/i18n.c
 	@mkdir -p $(dir $@)
-	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=$(if $(filter %-hw4,$@),1,0) $< src/siggen.c src/fft.c src/gfx.c src/ui_fonts.c $(HOST_TEST_LINK) -o $@
+	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=$(if $(filter %-hw4,$@),1,0) $< src/siggen.c src/fft.c src/gfx.c src/ui_fonts.c src/i18n.c $(HOST_TEST_LINK) -o $@
 
 $(BUILD_ROOT)/tests/fpga_timing-old $(BUILD_ROOT)/tests/fpga_timing-hw4: tests/fpga_timing.c src/fpga.c src/fpga.h src/hw.h src/scope_timer.h
 	@mkdir -p $(dir $@)
@@ -211,13 +212,13 @@ $(BUILD_ROOT)/tests/dmm-old $(BUILD_ROOT)/tests/dmm-hw4: tests/dmm.c src/dmm.c s
 	@mkdir -p $(dir $@)
 	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=$(if $(filter %-hw4,$@),1,0) -DEXPECTED_FW_VERSION='"$(VERSION)"' -DFIRMWARE_VERSION_TEXT='"$(VERSION)"' $< $(HOST_TEST_LINK) -o $@
 
-$(BUILD_ROOT)/tests/%-old: tests/%.c src/ui.c src/settings.h src/fft.h src/gfx.c src/ui_fonts.c
+$(BUILD_ROOT)/tests/%-old: tests/%.c src/ui.c src/settings.h src/fft.h src/gfx.c src/ui_fonts.c src/i18n.c
 	@mkdir -p $(dir $@)
-	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=0 $< src/gfx.c src/ui_fonts.c $(HOST_TEST_LINK) -o $@
+	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=0 $< src/gfx.c src/ui_fonts.c src/i18n.c $(HOST_TEST_LINK) -o $@
 
-$(BUILD_ROOT)/tests/%-hw4: tests/%.c src/ui.c src/settings.h src/fft.h src/gfx.c src/ui_fonts.c
+$(BUILD_ROOT)/tests/%-hw4: tests/%.c src/ui.c src/settings.h src/fft.h src/gfx.c src/ui_fonts.c src/i18n.c
 	@mkdir -p $(dir $@)
-	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=1 $< src/gfx.c src/ui_fonts.c $(HOST_TEST_LINK) -o $@
+	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=1 $< src/gfx.c src/ui_fonts.c src/i18n.c $(HOST_TEST_LINK) -o $@
 
 $(BUILD_ROOT)/tests/fft: tests/fft.c src/fft.c src/fft.h
 	@mkdir -p $(dir $@)
@@ -247,9 +248,9 @@ $(BUILD_ROOT)/tests/settings $(BUILD_ROOT)/tests/settings-hw4: tests/settings.c 
 	@mkdir -p $(dir $@)
 	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=$(if $(filter %-hw4,$@),1,0) $< $(HOST_TEST_LINK) -o $@
 
-$(BUILD_ROOT)/tests/ui_render-old $(BUILD_ROOT)/tests/ui_render-hw4: tests/ui_render.c tools/host_display.h src/ui.c src/ui_status.c src/dmm.c src/display.c src/font.c src/gfx.c src/ui_fonts.c src/fft.c
+$(BUILD_ROOT)/tests/ui_render-old $(BUILD_ROOT)/tests/ui_render-hw4: tests/ui_render.c tools/host_display.h src/ui.c src/ui_status.c src/dmm.c src/display.c src/font.c src/gfx.c src/ui_fonts.c src/i18n.c src/fft.c
 	@mkdir -p $(dir $@)
-	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=$(if $(filter %-hw4,$@),1,0) $< src/gfx.c src/ui_fonts.c $(HOST_TEST_LINK) -o $@
+	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=$(if $(filter %-hw4,$@),1,0) $< src/gfx.c src/ui_fonts.c src/i18n.c $(HOST_TEST_LINK) -o $@
 
 $(BUILD_ROOT)/tests/keys-old $(BUILD_ROOT)/tests/keys-hw4: tests/keys.c src/board.c src/board.h src/key_timing.h
 	@mkdir -p $(@D)
@@ -261,15 +262,20 @@ $(BUILD_ROOT)/tests/runtime-timing $(BUILD_ROOT)/tests/runtime-timing-hw4: tests
 
 $(BUILD_ROOT)/tests/ring-trigger: tests/ring_trigger.c tests/scope_measurements.c src/ui.c src/scope.h
 	@mkdir -p $(@D)
-	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=0 -DLEGACY_RING_TRIGGER=1 $< src/gfx.c src/ui_fonts.c $(HOST_TEST_LINK) -o $@
+	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=0 -DLEGACY_RING_TRIGGER=1 $< src/gfx.c src/ui_fonts.c src/i18n.c $(HOST_TEST_LINK) -o $@
 
 $(BUILD_ROOT)/tests/lcd-roll $(BUILD_ROOT)/tests/lcd-quiet: tests/lcd_capture_quiet.c src/display.c src/display.h src/irq_guard.h
 	@mkdir -p $(@D)
 	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=$(if $(filter %-quiet,$@),1,0) $< $(HOST_TEST_LINK) -o $@
 
+# Fork: the Ukrainian string table is sorted and every entry is found.
+$(BUILD_ROOT)/tests/i18n: tests/i18n.c src/i18n.c src/i18n.h src/i18n_table.inc
+	@mkdir -p $(dir $@)
+	$(CLANG) $(HOST_TEST_FLAGS) $< -o $@
+
 $(BUILD_ROOT)/tests/gfx: tests/gfx.c src/gfx.c src/gfx.h src/ui_fonts.c src/ui_fonts.h
 	@mkdir -p $(dir $@)
-	$(CLANG) $(HOST_TEST_FLAGS) $< src/ui_fonts.c $(HOST_TEST_LINK) -o $@
+	$(CLANG) $(HOST_TEST_FLAGS) $< src/ui_fonts.c src/i18n.c $(HOST_TEST_LINK) -o $@
 
 $(BUILD_ROOT)/tests/w25q-old $(BUILD_ROOT)/tests/w25q-hw4: tests/w25q.c src/w25q.c src/w25q.h src/board.h src/hw.h
 	@mkdir -p $(dir $@)
@@ -277,7 +283,7 @@ $(BUILD_ROOT)/tests/w25q-old $(BUILD_ROOT)/tests/w25q-hw4: tests/w25q.c src/w25q
 
 # Render every screen on the host with the firmware's own drawing code:
 # build/preview/*.ppm are the exact 320x240 framebuffers.
-preview: tools/screen_preview.c tools/host_display.h src/ui.c src/ui_status.c src/dmm.c src/display.c src/gfx.c src/ui_fonts.c
+preview: tools/screen_preview.c tools/host_display.h src/ui.c src/ui_status.c src/dmm.c src/display.c src/gfx.c src/ui_fonts.c src/i18n.c
 	@mkdir -p $(BUILD_ROOT)/preview
 	$(CLANG) -std=c11 -O1 -Wall -Wextra -ffunction-sections -fdata-sections -DHW_TARGET_HW40=1 -DSCOPE_UI_SAFE_STUB=0 -DSCREEN_PREVIEW_DIR='"$(BUILD_ROOT)/preview"' $< $(HOST_TEST_LINK) -o $(BUILD_ROOT)/preview/run
 	$(BUILD_ROOT)/preview/run
@@ -371,9 +377,9 @@ hw4-ch2raw:
 .PHONY: hw4-pb3-ab hw4-lcd-quiet hw4-lcd-compare test-hw4-lcd-quiet
 test-hw4-lcd-quiet: $(BUILD_ROOT)/tests/lcd-quiet
 	$(BUILD_ROOT)/tests/lcd-quiet
-	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=1 -DHW4_LCD_QUIET_MIN_US=100 tests/scope_measurements.c src/gfx.c src/ui_fonts.c $(HOST_TEST_LINK) -o $(BUILD_ROOT)/tests/scope-quiet-extended
+	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=1 -DHW4_LCD_QUIET_MIN_US=100 tests/scope_measurements.c src/gfx.c src/ui_fonts.c src/i18n.c $(HOST_TEST_LINK) -o $(BUILD_ROOT)/tests/scope-quiet-extended
 	$(BUILD_ROOT)/tests/scope-quiet-extended
-	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=1 -DHW4_LCD_QUIET_MIN_US=0 tests/scope_measurements.c src/gfx.c src/ui_fonts.c $(HOST_TEST_LINK) -o $(BUILD_ROOT)/tests/scope-quiet-control
+	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=1 -DHW4_LCD_QUIET_MIN_US=0 tests/scope_measurements.c src/gfx.c src/ui_fonts.c src/i18n.c $(HOST_TEST_LINK) -o $(BUILD_ROOT)/tests/scope-quiet-control
 	$(BUILD_ROOT)/tests/scope-quiet-control
 
 hw4-lcd-quiet:

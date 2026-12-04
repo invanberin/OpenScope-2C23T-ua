@@ -248,7 +248,39 @@ static void test_stock_baseline_seed(void) {
     }
 }
 
+// Fork: the interface language is its own record, written with every save
+// and read back; a value out of range is ignored rather than trusted.
+static void test_language_record(void) {
+    settings_state_t settings;
+
+    memset(flash, 0xFF, sizeof(flash));
+    flash[0] = SETTINGS_PAGE_MAGIC;
+    record_count = 0;
+    put_record(SETTINGS_STATE_UI_LANGUAGE, 1u);
+    assert(settings_load(&settings));
+    assert(settings.ui_language == 1u);
+
+    memset(flash, 0xFF, sizeof(flash));
+    flash[0] = SETTINGS_PAGE_MAGIC;
+    record_count = 0;
+    put_record(SETTINGS_STATE_UI_LANGUAGE, SETTINGS_LANGUAGE_COUNT);
+    put_record(SETTINGS_STATE_SCOPE_TRIGGER, 0u);
+    assert(settings_load(&settings));
+    assert(settings.ui_language == 0u);
+
+    // A full save writes it, and a load finds it again.
+    memset(flash, 0xFF, sizeof(flash));
+    assert(!settings_load(&settings));
+    settings.ui_language = 1u;
+    settings_note(&settings);
+    settings_flush();
+    settings.ui_language = 0u;
+    assert(settings_load(&settings));
+    assert(settings.ui_language == 1u);
+}
+
 int main(void) {
+    test_language_record();
     test_split_values();
     test_foreign_flash_is_rejected();
     test_signed_page_is_kept();

@@ -23,6 +23,8 @@
 #include "host_display.h"
 #include "../src/gfx.c"
 #include "../src/ui_fonts.c"
+#include "../src/i18n.c"
+#include <stdlib.h>
 #include "../src/fft.c"
 
 static uint8_t batt_pct = 87;
@@ -44,7 +46,8 @@ const char *arb_file_name(uint8_t index) { (void)index; return ""; }
 
 static void save(const char *name) {
     char path[sizeof(SCREEN_PREVIEW_DIR) + 64];
-    snprintf(path, sizeof(path), SCREEN_PREVIEW_DIR "/%s.ppm", name);
+    // Fork: PREVIEW_LANG=uk draws every frame in Ukrainian, as uk-<name>.ppm.
+    snprintf(path, sizeof(path), SCREEN_PREVIEW_DIR "/%s%s.ppm", i18n_language() ? "uk-" : "", name);
     FILE *f = fopen(path, "wb");
     if (!f) { perror(path); return; }
     fprintf(f, "P6\n%u %u\n255\n", LCD_WIDTH, LCD_HEIGHT);
@@ -165,6 +168,13 @@ static void shoot_gen_amp_dc_mhz(void) {
 
 int main(void) {
     host_display_begin_render();
+    {
+        const char *lang = getenv("PREVIEW_LANG");
+        if (lang && lang[0] == 'u' && lang[1] == 'k') {
+            ui_settings.ui_language = 1;
+            i18n_set_language(1);
+        }
+    }
     // ---- Multimeter: every state the reading card can be in ----
     // Frames go through the real decoder; flags as in tests/dmm.c:
     // dots bit 0 = minus sign, bit n = decimal point before digit n.

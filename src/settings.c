@@ -47,13 +47,16 @@ enum {
     SETTINGS_STATE_SIGGEN_SWEEP_STOP_HI = 0xE0u,
     SETTINGS_STATE_BIAS_SOURCE = 0xE2u, // E1 is the legacy DMM record.
     SETTINGS_GAIN_FIRST = 0xE3u,
+    // Fork record, well above upstream's types so a later upstream type
+    // does not collide with it. Firmware that does not know it skips it.
+    SETTINGS_STATE_UI_LANGUAGE = 0xF5u,
     SETTINGS_GAIN_WORDS = HW_TARGET_HW40 ? 8u : 0u,
     SETTINGS_SCOPE_BIAS_DEFAULT = 1861u,
     SETTINGS_SCOPE_BIAS_RATE_DEFAULT = 505u,
     SETTINGS_SCOPE_CAL_WORDS = SETTINGS_SCOPE_CHANNEL_COUNT * SETTINGS_SCOPE_RANGE_COUNT * 2,
     SETTINGS_STATE_WORDS = SETTINGS_STATE_SIGGEN_SWEEP_STOP_HI -
                            SETTINGS_STATE_SCOPE_CORE + 1u,
-    SETTINGS_WRITE_BYTES = 4u * (2u + SETTINGS_SCOPE_CAL_WORDS + SETTINGS_STATE_WORDS + SETTINGS_GAIN_WORDS),
+    SETTINGS_WRITE_BYTES = 4u * (3u + SETTINGS_SCOPE_CAL_WORDS + SETTINGS_STATE_WORDS + SETTINGS_GAIN_WORDS),
     FLASH_BANK2_BASE = 0x08080000u,
     FLASH_STS_BSY = 1u << 0,
     FLASH_STS_PGERR = 1u << 2,
@@ -93,6 +96,7 @@ static void settings_defaults(settings_state_t *settings, uint8_t bias_source) {
     settings->startup_screen = SETTINGS_START_DMM;
     settings->last_screen = 0;
     settings->sleep_enabled = 0;
+    settings->ui_language = 0;
     settings->scope_timebase = SETTINGS_SCOPE_TIMEBASE_DEFAULT;
     settings->scope_display = 0;
     settings->scope_cursor_mode = 0;
@@ -148,6 +152,7 @@ static void settings_copy(settings_state_t *dst, const settings_state_t *src) {
     dst->startup_screen = src->startup_screen;
     dst->last_screen = src->last_screen;
     dst->sleep_enabled = src->sleep_enabled;
+    dst->ui_language = src->ui_language;
     dst->scope_timebase = src->scope_timebase;
     dst->scope_display = src->scope_display;
     dst->scope_cursor_mode = src->scope_cursor_mode;
@@ -211,6 +216,7 @@ static uint8_t settings_equal(const settings_state_t *a, const settings_state_t 
         a->startup_screen != b->startup_screen ||
         a->last_screen != b->last_screen ||
         a->sleep_enabled != b->sleep_enabled ||
+        a->ui_language != b->ui_language ||
         a->scope_timebase != b->scope_timebase ||
         a->scope_display != b->scope_display ||
         a->scope_cursor_mode != b->scope_cursor_mode ||
@@ -290,6 +296,9 @@ static void settings_clamp(settings_state_t *settings) {
     }
     if (settings->sleep_enabled >= SETTINGS_SLEEP_COUNT) {
         settings->sleep_enabled = 0;
+    }
+    if (settings->ui_language >= SETTINGS_LANGUAGE_COUNT) {
+        settings->ui_language = 0;
     }
     if (settings->scope_timebase >= SETTINGS_SCOPE_TIMEBASE_COUNT) {
         settings->scope_timebase = SETTINGS_SCOPE_TIMEBASE_DEFAULT;
@@ -637,6 +646,8 @@ static uint8_t settings_state_record_valid(uint32_t record, settings_state_t *se
         settings->scope_scale_source[0] = (payload >> 4) & 3u;
         settings->scope_scale_source[1] = payload >> 6;
 #endif
+    } else if (type == SETTINGS_STATE_UI_LANGUAGE && payload < SETTINGS_LANGUAGE_COUNT) {
+        settings->ui_language = (uint8_t)payload;
     } else {
         return 0;
     }
@@ -774,6 +785,8 @@ static void settings_write_state_records(uint32_t *addr, const settings_state_t 
     payload |= (settings->scope_scale_source[0] << 4) | (settings->scope_scale_source[1] << 6);
 #endif
     flash_program_word(*addr, settings_state_record(SETTINGS_STATE_BIAS_SOURCE, payload));
+    *addr += 4u;
+    flash_program_word(*addr, settings_state_record(SETTINGS_STATE_UI_LANGUAGE, settings->ui_language));
     *addr += 4u;
 }
 

@@ -1,6 +1,7 @@
 #include "gfx.h"
 
 #include "display.h"
+#include "i18n.h"
 
 uint16_t gfx_blend(uint16_t fg, uint16_t bg, uint8_t alpha16) {
     if (alpha16 >= 16u) {
@@ -17,7 +18,8 @@ uint16_t gfx_blend(uint16_t fg, uint16_t bg, uint8_t alpha16) {
 }
 
 // Minimal UTF-8: ASCII plus the two-byte sequences the fonts carry
-// (Ohm, micro, degree, Delta), the middle dot and the three-byte em dash.
+// (Ohm, micro, degree, Delta, Ukrainian letters), the middle dot and the
+// three-byte em dash and apostrophe.
 static uint16_t utf8_next(const char **text) {
     const uint8_t *s = (const uint8_t *)*text;
     uint16_t cp = s[0];
@@ -75,7 +77,14 @@ static int16_t middle_dot_lift(const lcd_font_t *font, const lcd_glyph_t *dot) {
     return (int16_t)((2 * dot->y_off + dot->h - 2 * x->y_off - x->h) / 2);
 }
 
+// Fork: the Ukrainian interface swaps whole strings at draw time
+// (tools/i18n_uk.tsv). Icon strings are never looked up.
+static const char *drawn_text(const lcd_font_t *font, const char *text) {
+    return font == &font_icons ? text : i18n_tr(text);
+}
+
 uint16_t gfx_text_width(const lcd_font_t *font, const char *text) {
+    text = drawn_text(font, text);
     uint16_t w = 0;
     while (*text) {
         const lcd_glyph_t *g = find_glyph(font, drawn_codepoint(utf8_next(&text)));
@@ -184,6 +193,7 @@ static void draw_glyph(int16_t x, int16_t y, const lcd_font_t *font, const lcd_g
 }
 
 int16_t gfx_text(int16_t x, int16_t y, const lcd_font_t *font, const char *text, uint16_t fg, uint16_t bg) {
+    text = drawn_text(font, text);
     if (lcd_collecting()) {
         uint16_t w = gfx_text_width(font, text);
         int16_t x0 = x > 2 ? (int16_t)(x - 2) : 0;

@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "debuglog.h"
+#include "i18n.h"
 
 #include "board.h"
 #include "dmm.h"
@@ -442,6 +443,7 @@ static void ui_settings_copy(settings_state_t *dst, const settings_state_t *src)
     dst->startup_screen = src->startup_screen;
     dst->last_screen = src->last_screen;
     dst->sleep_enabled = src->sleep_enabled;
+    dst->ui_language = src->ui_language;
     dst->scope_timebase = src->scope_timebase;
     dst->scope_display = src->scope_display;
     dst->scope_cursor_mode = src->scope_cursor_mode;
@@ -531,8 +533,9 @@ enum {
     SETTINGS_ROW_SLEEP = 3,
     SETTINGS_ROW_BOOT_EXPORT = 4,
     SETTINGS_ROW_RESET = 5,
-    SETTINGS_ROW_INFO = 6,
-    SETTINGS_ROW_COUNT = 7,
+    SETTINGS_ROW_LANGUAGE = 6, // fork; after the upstream rows so their numbers stay
+    SETTINGS_ROW_INFO = 7,
+    SETTINGS_ROW_COUNT = 8,
     SETTINGS_SELECTABLE_COUNT = SETTINGS_ROW_INFO,
     SETTINGS_BOOT_EXPORT_ROW = SETTINGS_ROW_BOOT_EXPORT,
     SETTINGS_GRID_COLUMNS = 3,
@@ -2228,7 +2231,7 @@ static void ui_draw_bode(uint16_t gx, uint16_t gy, uint16_t gw, uint16_t gh) {
     if (bode_is_sweeping) {
         char progress[20];
         char total[8];
-        ui_text_copy(progress, "Sweeping ", sizeof(progress));
+        ui_text_copy(progress, i18n_tr("Sweeping "), sizeof(progress));
         scope_format_u32(total, (uint32_t)(bode_current_step + 1u));
         ui_text_append(progress, total, sizeof(progress));
         ui_text_append(progress, " / ", sizeof(progress));
@@ -6977,9 +6980,9 @@ static void draw_gen_wave_card(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     uint8_t wave = ui.gen_wave < SIGGEN_WAVE_COUNT ? ui.gen_wave : SIGGEN_WAVE_SINE;
     uint8_t dc = wave == SIGGEN_WAVE_DC;
     char freq[16];
-    char summary[32];
+    char summary[48];
     format_frequency_hz(freq, ui.gen_freq_hz);
-    format_gen_summary(summary, dc ? "" : gen_wave_names[wave], gen_clamped_amp_tenths(),
+    format_gen_summary(summary, dc ? "" : i18n_tr(gen_wave_names[wave]), gen_clamped_amp_tenths(),
                        gen_wave_uses_duty() && wave != SIGGEN_WAVE_ARBITRARY ? gen_clamped_duty() : 0u);
     gfx_round_rect(x, y, w, h, 14, D_CARD, D_BG);
     gfx_text((int16_t)(x + 12u), (int16_t)(y + 6u), &font_small, summary, D_MUTED, D_CARD);
@@ -6999,7 +7002,13 @@ static void draw_gen_output_panel(uint16_t x, uint16_t y, uint16_t w, uint16_t h
     gfx_text_center((int16_t)x, (int16_t)(y + 6u), w, &font_small, "OUTPUT", on ? D_GREEN_SUB : D_MUTED, card);
     gfx_round_rect((uint16_t)(cx - 22u), (uint16_t)(cy - 22u), 44, 44, 22, on ? D_GREEN : D_TRACK, card);
     gfx_text((int16_t)(cx - 8u), (int16_t)(cy - 8u), &font_icons, ICON_START_MD, on ? D_BG : D_SUB, on ? D_GREEN : D_TRACK);
-    gfx_text_center((int16_t)x, (int16_t)(cy + 28u), w, &font_large, on ? "On" : "Off", on ? D_TEXT : D_SUB, card);
+    {
+        // Fork: "Увімк."/"Вимк." are wider than the panel in the large font.
+        const char *state = on ? "On" : "Off";
+        const lcd_font_t *font = gfx_text_width(&font_large, state) + 8u > w ? &font_medium : &font_large;
+        gfx_text_center((int16_t)x, (int16_t)(cy + (font == &font_large ? 28u : 34u)), w, font, state,
+                        on ? D_TEXT : D_SUB, card);
+    }
     // The key that switches the output, centred under On/Off (key cap: icon + 10 px).
     ui_draw_keycap((int16_t)(cx - (gfx_text_width(&font_icons, ICON_PLAYPAUSE_SM) + 10u) / 2u), (int16_t)(y + h - 26u),
                    ICON_PLAYPAUSE_SM, 0, card);
@@ -7294,6 +7303,9 @@ static const char *settings_value_text(uint8_t row, char out[12]) {
     if (row == SETTINGS_BOOT_EXPORT_ROW) {
         return "EXPORT";
     }
+    if (row == SETTINGS_ROW_LANGUAGE) {
+        return ui_settings.ui_language ? "UKRAINIAN" : "ENGLISH";
+    }
     if (row == SETTINGS_ROW_RESET) {
         // Seven characters, so it is drawn at the same size as the values
         // on the tiles beside it; "DEFAULTS" was one too many and dropped
@@ -7480,7 +7492,7 @@ static void draw_fw_update_overlay(uint16_t bg) {
     error = status.state == FW_UPDATE_STATE_ERROR;
     scope_format_u32(bytes, status.bytes / 1024u);
     ui_text_copy(line, bytes, sizeof(line));
-    ui_text_append(line, " KB received", sizeof(line));
+    ui_text_append(line, i18n_tr(" KB received"), sizeof(line));
     ui_draw_modal(error ? ICON_ERROR_MD : ICON_EXPORT_MD,
                   error ? D_RED : D_ACCENT, error ? D_RED_TINT : D_ACCENT_TINT,
                   "Firmware update", fw_update_status_text(&status), line, -1, 0, 0);
@@ -7537,9 +7549,9 @@ static void draw_boot_export_overlay(void) {
                       "Eject the USB drive on the PC first.", "Replaces any existing backup.",
                       -1, "Export", "Cancel");
     } else if (ui.boot_export_state == BOOT_EXPORT_UI_SAVING) {
-        char line[40];
+        char line[56];
         scope_format_u32(line, ui.boot_export_percent);
-        ui_text_append(line, "% - reading and verifying", sizeof(line));
+        ui_text_append(line, i18n_tr("% - reading and verifying"), sizeof(line));
         ui_draw_modal(ICON_EXPORT_MD, D_SETTINGS, D_SETTINGS_TINT, "Export bootloader",
                       line, 0, ui.boot_export_percent, 0, 0);
     } else {
@@ -7571,14 +7583,15 @@ static void draw_settings_reset_overlay(void) {
 // ---------------------------------------------------------------------------
 
 static const char *const settings_tile_labels[] = {
-    "Beep", "Display", "Start", "Sleep", "Bootloader", "Reset",
+    "Beep", "Display", "Start", "Sleep", "Bootloader", "Reset", "Language",
 };
 static const char *const settings_tile_icons[] = {
     ICON_BEEP_MD, ICON_DISPLAY_MD, ICON_START_MD, ICON_SLEEP_MD, ICON_EXPORT_MD, ICON_RESET_MD,
+    0, // Language: the box shows "EN" / "UA" instead of an icon
 };
 
 // Sentence case for the upper-case setting values: "MEDIUM" -> "Medium".
-static void settings_display_value(uint8_t row, char out[16]) {
+static void settings_display_value(uint8_t row, char out[24]) {
     char scratch[12];
     const char *raw;
 
@@ -7600,6 +7613,11 @@ static void settings_display_value(uint8_t row, char out[16]) {
         ui_text_copy(out, "Factory", 16);
         return;
     }
+    if (row == SETTINGS_ROW_LANGUAGE) {
+        // Each language under its own name, never translated.
+        ui_text_copy(out, ui_settings.ui_language ? "\xD0\xA3\xD0\xBA\xD1\x80\xD0\xB0\xD1\x97\xD0\xBD\xD1\x81\xD1\x8C\xD0\xBA\xD0\xB0" : "English", 24);
+        return;
+    }
     raw = settings_value_text(row, scratch);
     ui_text_copy(out, raw, 16);
     for (uint8_t i = 1; out[i]; ++i) {
@@ -7610,7 +7628,7 @@ static void settings_display_value(uint8_t row, char out[16]) {
 }
 
 static void draw_settings_tile(uint8_t row, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
-    char value[16];
+    char value[24];
     uint8_t selected = ui.settings_row == row;
     uint8_t danger = row == SETTINGS_ROW_RESET;
     uint16_t accent = danger ? D_RED : D_SETTINGS;
@@ -7624,12 +7642,30 @@ static void draw_settings_tile(uint8_t row, uint16_t x, uint16_t y, uint16_t w, 
         gfx_round_rect(x, y, w, h, 12, bg, D_BG);
     }
     gfx_round_rect((uint16_t)(x + 9u), (uint16_t)(y + 9u), 24, 24, 7, selected ? accent : tint, bg);
-    gfx_text((int16_t)(x + 13u), (int16_t)(y + 13u), &font_icons, settings_tile_icons[row],
-             selected ? D_BG : accent, selected ? accent : tint);
+    if (settings_tile_icons[row]) {
+        gfx_text((int16_t)(x + 13u), (int16_t)(y + 13u), &font_icons, settings_tile_icons[row],
+                 selected ? D_BG : accent, selected ? accent : tint);
+    } else {
+        gfx_text_center((int16_t)(x + 9u), (int16_t)(y + 15u), 24, &font_small,
+                        ui_settings.ui_language ? "UA" : "EN", selected ? D_BG : accent, selected ? accent : tint);
+    }
     gfx_text((int16_t)(x + 39u), (int16_t)(y + 14u), &font_small, settings_tile_labels[row], D_MUTED, bg);
 
     settings_display_value(row, value);
-    gfx_text((int16_t)(x + 10u), (int16_t)(y + 35u), &font_medium, value, selected ? accent : D_TEXT, bg);
+    {
+        // Fork: a value that would run into the level meter (some Ukrainian
+        // words are longer than the English ones) is drawn in the small font.
+        const lcd_font_t *font = &font_medium;
+        if (row == 0u || row == 1u) {
+            uint16_t bars = row == 0u ? (uint16_t)(SETTINGS_LEVEL_COUNT - 1u) : (uint16_t)SETTINGS_LEVEL_COUNT;
+            uint16_t room = (uint16_t)(w - 12u - (bars - 1u) * 6u - 4u - 10u - 3u);
+            if (gfx_text_width(font, value) > room) {
+                font = &font_small;
+            }
+        }
+        gfx_text((int16_t)(x + 10u), (int16_t)(y + (font == &font_small ? 38u : 35u)), font, value,
+                 selected ? accent : D_TEXT, bg);
+    }
 
     // Level rows get a step meter beside the value: one bar per level above
     // the lowest setting for beep (OFF has none), one per setting for
@@ -7646,26 +7682,24 @@ static void draw_settings_tile(uint8_t row, uint16_t x, uint16_t y, uint16_t w, 
 }
 
 // Firmware with its hardware revision on the left; battery voltage and free USB
-// space as two label-over-value columns on the right. The voltage is there to
-// check the battery reading (a full Li-ion cell reads about 4.20 V).
+// space on the right. The voltage is there to check the battery reading (a
+// full Li-ion cell reads about 4.20 V).
+// Fork: the card sits beside the Language tile, 201 px instead of 304, so it
+// drops the info icon and stacks both sides in three short lines.
 static void draw_settings_info(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
-    char storage[20];
+    char storage[32];
     char volts[12];
-    uint16_t tw;
-    int16_t right = (int16_t)(x + w - 12u);
-    int16_t tx;
+    int16_t right = (int16_t)(x + w - 10u);
 
     gfx_round_rect(x, y, w, h, 12, D_CARD, D_BG);
-    gfx_round_rect((uint16_t)(x + 9u), (uint16_t)(y + (h - 24u) / 2u), 24, 24, 7, D_TRACK, D_CARD);
-    gfx_text((int16_t)(x + 13u), (int16_t)(y + (h - 24u) / 2u + 4u), &font_icons, ICON_INFO_MD, D_SUB, D_TRACK);
-    tx = gfx_text((int16_t)(x + 42u), (int16_t)(y + 8u), &font_small, "Firmware", D_MUTED, D_CARD);
+    (void)gfx_text((int16_t)(x + 10u), (int16_t)(y + 6u), &font_small, "Firmware", D_MUTED, D_CARD);
+    gfx_text((int16_t)(x + 10u), (int16_t)(y + 20u), &font_small, FIRMWARE_VERSION_TEXT, D_TEXT, D_CARD);
     {
         int16_t left;
         uint16_t pw = (uint16_t)(gfx_text_width(&font_small, hardware_revision_text()) + 12u);
-        dmm_draw_pill((int16_t)(tx + 6 + (int16_t)pw), (uint16_t)(y + 7u), hardware_revision_text(),
+        dmm_draw_pill((int16_t)(x + 9u + pw), (uint16_t)(y + 34u), hardware_revision_text(),
                       D_SETTINGS_TINT, D_SETTINGS, D_CARD, &left);
     }
-    gfx_text((int16_t)(x + 42u), (int16_t)(y + 21u), &font_medium, FIRMWARE_VERSION_TEXT, D_TEXT, D_CARD);
 
 #if BATTERY_REF_PROBE
     // Test build: the battery measured against VINTRV next to the ratiometric value.
@@ -7682,18 +7716,16 @@ static void draw_settings_info(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
         ui_text_append(storage, ".", sizeof(storage));
         scope_format_u32(number, ((ui.storage_free_kb % 1024u) * 10u) / 1024u);
         ui_text_append(storage, number, sizeof(storage));
-        ui_text_append(storage, " MB free", sizeof(storage));
+        ui_text_append(storage, i18n_tr(" MB free"), sizeof(storage));
     }
 #endif
-    gfx_text_right(right, (int16_t)(y + 21u), &font_small, storage, D_SUB, D_CARD);
-    gfx_text_right(right, (int16_t)(y + 8u), &font_small, right_label, D_MUTED, D_CARD);
-
+    gfx_text_right(right, (int16_t)(y + 6u), &font_small, right_label, D_MUTED, D_CARD);
+    gfx_text_right(right, (int16_t)(y + 20u), &font_small, storage, D_SUB, D_CARD);
     format_millivolts(battery_millivolts(), volts);
-    tw = gfx_text_width(&font_small, storage);
-    if (tw < gfx_text_width(&font_small, right_label)) tw = gfx_text_width(&font_small, right_label);
-    right = (int16_t)(right - (int16_t)tw - 12);
-    gfx_text_right(right, (int16_t)(y + 21u), &font_small, volts, D_SUB, D_CARD);
-    gfx_text_right(right, (int16_t)(y + 8u), &font_small, "Battery", D_MUTED, D_CARD);
+    gfx_text_right(right, (int16_t)(y + 35u), &font_small, volts, D_SUB, D_CARD);
+    gfx_text_right((int16_t)(right - (int16_t)gfx_text_width(&font_small, volts) - 6), (int16_t)(y + 35u),
+                   &font_small, "Battery", D_MUTED, D_CARD);
+    (void)h;
 }
 
 static void draw_settings_menu(void) {
@@ -7704,9 +7736,12 @@ static void draw_settings_menu(void) {
         uint8_t line = (uint8_t)(row / SETTINGS_GRID_COLUMNS);
         draw_settings_tile(row, (uint16_t)(8u + col * 103u), (uint16_t)(28u + line * 60u), 98, 54);
     }
-    draw_settings_info(8, 148, 304, 50);
+    // Fork: the Language tile takes the first cell of the third row, so the
+    // info card moves over beside it.
+    draw_settings_info(111, 148, 201, 54);
     ui_draw_key_hints(214, "move",
-                      ui.settings_row >= SETTINGS_BOOT_EXPORT_ROW ? "open" : "change", "back");
+                      (ui.settings_row == SETTINGS_BOOT_EXPORT_ROW || ui.settings_row == SETTINGS_ROW_RESET) ?
+                      "open" : "change", "back");
 }
 
 typedef enum {
@@ -8092,6 +8127,7 @@ void ui_init(void) {
     battery_update();
     (void)settings_load(&saved);
     ui_settings_copy(&ui_settings, &saved);
+    i18n_set_language(ui_settings.ui_language);
 #if HW_TARGET_HW40
     scope_load_gain_scale();
 #endif
@@ -10029,6 +10065,12 @@ static void settings_adjust_current(int8_t dir) {
         cycle_u8(&ui_settings.sleep_enabled, SETTINGS_SLEEP_COUNT, dir);
         ui.sleep_ms = 0;
         ui.sleep_due = 0;
+    } else if (ui.settings_row == SETTINGS_ROW_LANGUAGE) {
+        cycle_u8(&ui_settings.ui_language, SETTINGS_LANGUAGE_COUNT, dir);
+        i18n_set_language(ui_settings.ui_language);
+        // Every string on the screen changes, not just this tile: start
+        // the next full render from a clean background.
+        last_full_scene_key = 0xFF;
     } else {
         (void)dir;
         changed = 0;
@@ -12082,8 +12124,8 @@ void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]) {
     out[1] = ui_settings.brightness_level;
     out[2] = ui_settings.startup_screen;
     out[3] = ui_settings.sleep_enabled;
-    out[4] = 0; // u2.0: USB mode, language and scope averaging are not ported yet
-    out[5] = 0;
+    out[4] = 0; // u2.0: USB mode and scope averaging are not ported yet
+    out[5] = ui_settings.ui_language;
     out[6] = 0;
 }
 
