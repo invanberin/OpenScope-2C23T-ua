@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
                              QSpinBox, QStackedWidget, QTabBar, QTabWidget, QToolButton, QTreeWidget,
                              QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import arb_editor
 import bus_decode as BD
 import openscope_link as link
 import presets as recipes
@@ -2470,6 +2471,11 @@ class Main(QMainWindow):
         wv.addWidget(self.g_wave)
         self.g_waves_note = T.muted("Список форм прийде з приладу після підключення (прошивка u10+).", True)
         wv.addWidget(self.g_waves_note)
+        b = QPushButton("Редактор довільної форми…")
+        b.setMinimumHeight(36)
+        b.setToolTip("Намалювати або вибрати форму і записати CSV на диск приладу (форма ARBITRARY)")
+        b.clicked.connect(self.open_arb_editor)
+        wv.addWidget(b)
         wf.setFixedWidth(330)
         lay.addWidget(wf)
 
@@ -2561,6 +2567,14 @@ class Main(QMainWindow):
         self.gen_box = box
         self.update_gen_preview()
         return tab
+
+    def open_arb_editor(self):
+        ed = getattr(self, "arb_editor", None)
+        if ed is None:
+            ed = self.arb_editor = arb_editor.ArbEditor(self, self.settings)
+        ed.show()
+        ed.raise_()
+        ed.activateWindow()
 
     def on_waves(self, waves):
         self.g_wave.clear()

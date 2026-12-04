@@ -27,7 +27,7 @@ and the desktop client) on top of upstream release **v2026.12.4**. The older for
 | PC protocol | The fork's text protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)) next to upstream's own CDC commands | not tested |
 | Diagnostics | Device event log (`LOG?`), loop and clock timing (`DIAG?`) | not tested |
 | Calibration | `CAL:ZERO` over COM starts upstream's baseline calibration (same as a long `AUTO`) | not tested |
-| PC client | [`pc-client/`](pc-client): works with u17 and u2.0; scope cursors, spectrum (FFT), UART / I2C / SPI decoders | simulator and synthetic signals only |
+| PC client | [`pc-client/`](pc-client): works with u17 and u2.0; scope cursors, spectrum (FFT), UART / I2C / SPI decoders, arbitrary waveform editor (draw or pick a shape, write the CSV to the device's disk) | simulator and synthetic signals only |
 
 Prebuilt files with SHA256 and flashing steps (u2.0, plus u16 and u17 from `hw-v0.4`): [prebuilt/](prebuilt/README.md).
 

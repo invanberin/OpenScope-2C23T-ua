@@ -18,7 +18,7 @@ Statuses: **verified**, **partial**, **failure**, **not tested**. State as of 20
 | Zero calibration via `CAL:ZERO` | `tests/scope_measurements.c`: start codes, before/after, noise, cancel | passes |
 | HW4.0 build | `tools/build_hw4.sh` | 235,062 B, fits |
 | Older boards (&lt;HW4.0) build | same build with the `release-lt-hw4` layout | 223,823 of 229,376 B (97.6 %); not tested on a device and not published |
-| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py` | pass |
+| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py` | pass |
 | Client look | window screenshots with the simulator and synthetic frames (UART 115200, I2C 100 kHz, SPI) | checked by eye |
 
 Running the host tests (Linux, no clang):
@@ -27,7 +27,7 @@ Running the host tests (Linux, no clang):
 pip install ziglang==0.13.0
 make -k test CLANG="python3 -m ziglang cc" \
   HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
-cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode; do python3 $t.py; done
+cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave; do python3 $t.py; done
 ```
 
 `-UNDEBUG` is needed: `zig cc -O2` defines `NDEBUG` by itself, which removes the tests' `assert`s.
@@ -69,6 +69,7 @@ decoders, any board with UART / I2C / SPI (Arduino, a USB-UART adapter, an I2C s
 | P9 | I2C decoder: SCL → CH1, SDA → CH2, any sensor | address and bytes as the board's program sends, ACK | not tested |
 | P10 | SPI decoder: SCK → CH1, MOSI → CH2 | bytes as the board's program sends | not tested |
 | P11 | Same client with firmware u17 (branch hw-v0.4) | works as before | not tested |
+| P12 | USB DISK or DISK+COM; Generator tab → "Редактор довільної форми…": Кардіограма, write as `CARDIO`; on the device Generator → ARBITRARY, pick `CARDIO`, look at the output on CH1 | the disk is found by itself; the device lists the file; the scope shows the drawn shape at the set frequency | not tested |
 
 ## 3. Known limits
 

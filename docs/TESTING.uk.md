@@ -17,7 +17,7 @@ English: [TESTING.md](TESTING.md).
 | Калібрування нуля з `CAL:ZERO` | `tests/scope_measurements.c`: коди запуску, «до/після», шум, скасування | проходить |
 | Збірка HW4.0 | `tools/build_hw4.sh` | 235 062 Б, вміщається |
 | Збірка для старих плат (&lt;HW4.0) | та сама збірка з розкладкою `release-lt-hw4` | 223 823 з 229 376 Б (97,6 %); на приладі не перевірено й не публікується |
-| Програма для ПК | `test_link.py` (симулятор), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py` | проходять |
+| Програма для ПК | `test_link.py` (симулятор), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py` | проходять |
 | Вигляд програми | знімки вікна з симулятором і синтетичними кадрами (UART 115200, I2C 100 кГц, SPI) | перевірено очима |
 
 Запуск хост-тестів (Linux, без clang):
@@ -26,7 +26,7 @@ English: [TESTING.md](TESTING.md).
 pip install ziglang==0.13.0
 make -k test CLANG="python3 -m ziglang cc" \
   HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
-cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode; do python3 $t.py; done
+cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave; do python3 $t.py; done
 ```
 
 `-UNDEBUG` потрібен: `zig cc` з `-O2` сам вмикає `NDEBUG`, і тоді `assert` у тестах зникають.
@@ -68,6 +68,7 @@ cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus
 | П9 | Декодер I2C: SCL → CH1, SDA → CH2, будь-який датчик | адреса й байти як у програмі плати, ACK | не перевірено |
 | П10 | Декодер SPI: SCK → CH1, MOSI → CH2 | байти як у програмі плати | не перевірено |
 | П11 | Та сама програма з прошивкою u17 (гілка hw-v0.4) | працює як раніше | не перевірено |
+| П12 | USB ДИСК або ДИСК+COM; вкладка «Генератор» → «Редактор довільної форми…»: Кардіограма, записати як `CARDIO`; на приладі Генератор → ARBITRARY, вибрати `CARDIO`, подивитися вихід на CH1 | диск знаходиться сам; прилад показує файл; на осцилографі намальована форма із заданою частотою | не перевірено |
 
 ## 3. Відомі обмеження
 
