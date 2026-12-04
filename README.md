@@ -27,6 +27,33 @@ All releases: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releas
 > Only **HW V0.4** has been tested. Builds for other revisions are not provided and not guaranteed.
 > Never overwrite the bootloader (`0x08000000`–`0x08006FFF`); this firmware does not touch it.
 
+## Help test it on a device
+
+A script walks you through the [test plan](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md): it sets up the instrument, measures,
+reads the device event log and writes a report. You only do the physical actions (press a key, switch USB,
+connect a probe, power-cycle) and answer yes/no where something has to be seen or heard. You need Python 3 and a
+USB cable; some steps also need a probe, a 1.5 V battery or a USB-UART adapter (those steps can be skipped).
+The prompts are in Ukrainian.
+
+1. Flash the instrument ([prebuilt files and flashing steps](https://github.com/invanberin/OpenScope-2C23T-ua/tree/u2.0/prebuilt)), then on the instrument
+   Settings → USB → `COM` or `DISK+COM`.
+2. Get the `u2.0` branch sources (or the [zip](https://github.com/invanberin/OpenScope-2C23T-ua/archive/refs/heads/u2.0.zip)) and install the dependencies:
+   ```sh
+   git clone -b u2.0 https://github.com/invanberin/OpenScope-2C23T-ua.git
+   cd OpenScope-2C23T-ua/pc-client
+   pip install -r requirements.txt
+   ```
+3. Close 2C23T Control if it is open (it holds the port) and run `python3 test_session.py`
+   (on Windows: `python test_session.py`).
+4. Pick the flashed firmware and follow the prompts. "п" skips a step, "в" stops; the next run offers to resume,
+   also after reflashing u17 or plain upstream. Zero calibration changes the table in the instrument, so the
+   script asks first and saves a copy.
+5. At the end it prints the path of a `.zip` with the report; attach it to a [new issue](https://github.com/invanberin/OpenScope-2C23T-ua/issues/new) (it holds
+   the results table, screenshots and scope captures). Review it first: logs can contain paths with your user
+   name and port names.
+
+The script itself is tested only against simulators and has not been run on Windows.
+
 ## Differences from upstream
 
 Based on upstream commit `7dcf996` (2026-10-04). **All comparisons below refer to upstream at that commit.**
@@ -104,7 +131,8 @@ automatically by its USB ID `2E3C:5722`. Tabs: oscilloscope (full buffer, CSV, P
 export), measurement recipes, multimeter with graph and CSV recording, generator, screen mirror with
 virtual keys, device event log.
 
-Scripts: `autotest.py` (tests without probes, the GUI must be closed), `calibrate_zero.py` (zero
+Scripts: `test_session.py` (guided on-device test session, `u2.0` branch only, see above), `autotest.py`
+(tests without probes, the GUI must be closed), `calibrate_zero.py` (zero
 calibration with backup and verification), `probe_tests.py` (semi-automatic tests with probes),
 `scpi_demo.py`. Simulator for development: `sim_device.py` (Linux pseudo-terminal).
 

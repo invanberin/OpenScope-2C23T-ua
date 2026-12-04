@@ -7,6 +7,11 @@ For people who want to help find bugs. Statuses below are as of 2026-12-03, on o
 > **Before posting logs or screenshots**, review them: files can contain paths with your user name, port names
 > and times.
 
+> **Guided test session (`u2.0` branch).** `pc-client/test_session.py` walks through the test plan for u2.0,
+> u17 or plain upstream and asks only for physical actions; the result is a report and a `.zip` for an issue.
+> Instructions: [README, "Help test it on a device"](../README.md#help-test-it-on-a-device), plan:
+> [TESTING.md on u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md).
+
 ## 1. Autotest `autotest.py` (needs the device)
 
 Checks over USB everything that can be checked without probes and without hands. Requires firmware u14+, USB mode
