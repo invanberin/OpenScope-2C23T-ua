@@ -14,6 +14,7 @@
 решта кидає LinkError з поясненням. Стан збирається з рядків, що приходять безперервно.
 """
 import re
+import os
 import time
 
 import openscope_link as L
@@ -52,7 +53,7 @@ def vdiv_mv(label):
 class UpstreamDevice:
     protocol = PROTOCOL
     caps = {"scope_full": False, "scope_cfg": False, "screen": False, "log": False, "diag": False,
-            "settings": False, "cal": False}
+            "settings": False, "cal": False, "shot": True}
 
     def __init__(self, port, timeout=0.3, ser=None):
         if ser is None:
@@ -76,6 +77,7 @@ class UpstreamDevice:
         self.duty = 50
         self.sent_gen = None
         self.last_gen_query = 0.0
+        self.shot_reply = None           # поля $SHOT після останньої команди SHOT
 
     # ------------------------------------------------------------- рядки
     def close(self):
@@ -140,6 +142,8 @@ class UpstreamDevice:
             self.duty = int(p[1])
         elif tag == "MODE" and len(p) >= 2:
             self.mode = p[1]
+        elif tag == "SHOT" and len(p) >= 2:
+            self.shot_reply = p[1:]
         elif tag == "VER" and len(p) >= 2:
             self.ver = p[1]
             self.hw = p[2] if len(p) > 2 else ""
@@ -257,12 +261,49 @@ class UpstreamDevice:
             self._send("GEN:RUN" if new[0] else "GEN:STOP")
         self.sent_gen = new
 
+    # ------------------------------------------------------------- знімок екрана
+    SHOT_ERRORS = {"FULL": "диск приладу заповнений", "DIRFULL": "у корені диска немає місця для файлу",
+                   "BUSY": "ПК саме працює з диском приладу", "NOFS": "диск приладу не читається"}
+
+    def shot(self, timeout=8.0):
+        """SHOT: прилад зберігає екран як IMG_NN.BMP на своєму диску. Повертає None (OK) або текст помилки."""
+        self.shot_reply = None
+        self._send("SHOT")
+        end = time.monotonic() + timeout
+        while self.shot_reply is None and time.monotonic() < end:
+            self.pump(0.2)
+        r = self.shot_reply
+        if r is None:
+            return "прилад не відповів на SHOT"
+        if r[0] == "OK":
+            return None
+        return self.SHOT_ERRORS.get(r[1] if len(r) > 1 else "", "прилад не зміг зберегти знімок")
+
     # ------------------------------------------------------------- немає в протоколі upstream
     def _na(self, *_a, **_k):
         raise L.LinkError(NOT_AVAILABLE)
 
     scope_all = scope_cfg = set_scope_cfg = screen = log = diag = timing = state = _na
     settings = cal_get = cal_set = cal_zero_start = cal_zero_status = command = _na
+
+
+def shot_files(folders):
+    """Файли знімків IMG_NN.BMP у корені дисків приладу: {шлях: розмір}."""
+    out = {}
+    for folder in folders:
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for nm in names:
+            up = nm.upper()
+            if up.startswith("IMG_") and up.endswith(".BMP"):
+                path = os.path.join(folder, nm)
+                try:
+                    out[path] = os.path.getsize(path)
+                except OSError:
+                    pass
+    return out
 
 
 def _int(text):

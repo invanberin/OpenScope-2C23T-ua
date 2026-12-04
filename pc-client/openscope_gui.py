@@ -22,6 +22,8 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
                              QTreeWidgetItem, QVBoxLayout, QWidget)
 
 import arb_editor
+import arb_wave
+import dmm_stats
 import bus_decode as BD
 import openscope_link as link
 import paths
@@ -99,6 +101,7 @@ class Worker(QThread):
     timing = pyqtSignal(object)
     devlog = pyqtSignal(object)
     failed = pyqtSignal(str)
+    shot = pyqtSignal(dict)
 
     def __init__(self, port):
         super().__init__()
@@ -279,10 +282,45 @@ class ScopeView(QWidget):
         # підписи декодера: [{'start', 'end' (None - позначка в точці), 'text', 'short', 'color'}],
         # позиції - номери точок буфера
         self.annotations = []
+        self.math_mode = 0        # 0 вимк, 1 CH1+CH2, 2 CH1-CH2, 3 CH1×CH2, 4 XY
+        self.math = None          # {'volts', 'vdiv', 'unit', 'name', 'meas'} траси M
+
+    def set_math(self, mode):
+        self.math_mode = mode
+        self.set_data(self.data)
+
+    @staticmethod
+    def nice_div(span):
+        """Найменша поділка 1-2-5, з якою розмах span вміщується у 8 поділок."""
+        if span <= 0:
+            return 1.0
+        e = 10 ** math.floor(math.log10(span / 8))
+        for m in (1, 2, 5, 10):
+            if span / (m * e) <= 7.6:
+                return m * e
+        return 10 * e
+
+    def calc_math(self, d):
+        self.math = None
+        if self.math_mode not in (1, 2, 3) or not d or not d.get("valid"):
+            return
+        a, b = d["channels"]
+        if not (a["enabled"] and b["enabled"] and a["volts"] and b["volts"]):
+            return
+        n = min(len(a["volts"]), len(b["volts"]))
+        op = {1: lambda x, y: x + y, 2: lambda x, y: x - y, 3: lambda x, y: x * y}[self.math_mode]
+        v = [op(x, y) for x, y in zip(a["volts"][:n], b["volts"][:n])]
+        hi, lo = max(v), min(v)
+        unit = "В²" if self.math_mode == 3 else "В"
+        span = 2 * max(abs(hi), abs(lo))
+        name = ("CH1+CH2", "CH1−CH2", "CH1×CH2")[self.math_mode - 1]
+        self.math = {"volts": v, "vdiv": self.nice_div(span), "unit": unit, "name": name,
+                     "meas": {"vpp": hi - lo, "mean": sum(v) / n, "rms": math.sqrt(sum(x * x for x in v) / n)}}
 
     def set_data(self, d):
         self.data = d
         self.meas = [None, None]
+        self.calc_math(d)
         if d and d["valid"]:
             for i, ch in enumerate(d["channels"]):
                 if ch["enabled"] and ch["volts"]:
@@ -406,6 +444,76 @@ class ScopeView(QWidget):
         v = [(z - (gy + gh * f)) / (gh / 8) * vdiv for f in self.cur_y]
         return [("CH%d  Y1 %s   Y2 %s" % (i + 1, volts_text(v[0]), volts_text(v[1])), T.CH[i]),
                 ("ΔY %s" % volts_text(v[0] - v[1]), T.CH[i])]
+
+    def draw_math(self, p, gx, gy, gw, gh):
+        """Траса M: нуль посередині сітки, своя шкала; підпис і вимірювання в правому нижньому куті."""
+        m = self.math
+        volts = m["volts"]
+        d = self.data
+        if d.get("full") and not self.show_all and d["view_count"]:
+            volts = volts[d["view_start"]:d["view_start"] + d["view_count"]]
+        n = len(volts)
+        if n < 2:
+            return
+        zero = gy + gh / 2
+        path = QPainterPath()
+        for k, v in enumerate(volts):
+            y = min(max(zero - v / m["vdiv"] * (gh / 8), gy), gy + gh)
+            xx = gx + gw * k / (n - 1)
+            if k:
+                path.lineTo(xx, y)
+            else:
+                path.moveTo(xx, y)
+        col = QColor(T.MATH)
+        p.setPen(QPen(col, 1.4 if n <= 600 else 1.0))
+        p.drawPath(path)
+        p.setFont(T.mono(10, True))
+        p.fillRect(2, int(zero) - 7, 14, 14, col)
+        p.setPen(QColor(T.CANVAS))
+        p.drawText(2, int(zero) - 7, 14, 14, Qt.AlignmentFlag.AlignCenter, "M")
+        u = m["unit"]
+        me = m["meas"]
+        txt = "M = %s  %s %s/под   Vpp %s %s   сер. %s %s   RMS %s %s" % (
+            m["name"], *T.si(m["vdiv"], u, 3), *T.si(me["vpp"], u, 3), *T.si(me["mean"], u, 3),
+            *T.si(me["rms"], u, 3))
+        p.setFont(T.mono(10, True))
+        fm = p.fontMetrics()
+        tw = fm.horizontalAdvance(txt) + 12
+        bg = QColor(T.WINDOW)
+        bg.setAlpha(215)
+        p.fillRect(gx + gw - tw - 4, gy + gh - 22, tw, 18, bg)
+        p.setPen(col)
+        p.drawText(gx + gw - tw + 2, gy + gh - 9, txt)
+
+    def draw_xy(self, p, gx, gy, gw, gh):
+        """XY: CH1 по горизонталі, CH2 по вертикалі, нуль у центрі, шкали каналів (В/под)."""
+        d = self.data
+        a, b = d["channels"]
+        p.setFont(T.mono(11, True))
+        if not (a["enabled"] and b["enabled"] and a["volts"] and b["volts"] and a["vdiv_mv"] and b["vdiv_mv"]):
+            p.setPen(QColor(T.MUTED))
+            p.drawText(QRectF(gx, gy, gw, gh), Qt.AlignmentFlag.AlignCenter, "XY: потрібні обидва канали")
+            return
+        n = min(len(a["volts"]), len(b["volts"]))
+        sx = (gw / 12) / (a["vdiv_mv"] / 1000.0)
+        sy = (gh / 8) / (b["vdiv_mv"] / 1000.0)
+        cx, cy = gx + gw / 2, gy + gh / 2
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        path = QPainterPath()
+        for k in range(n):
+            x = min(max(cx + a["volts"][k] * sx, gx), gx + gw)
+            y = min(max(cy - b["volts"][k] * sy, gy), gy + gh)
+            if k:
+                path.lineTo(x, y)
+            else:
+                path.moveTo(x, y)
+        p.setPen(QPen(QColor(T.MATH), 1.2))
+        p.drawPath(path)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        p.setPen(QColor(T.CH[0]))
+        p.drawText(gx + gw - 170, gy + gh - 8, "X: CH1 %s/под" % mv_text(a["vdiv_mv"]))
+        p.setPen(QColor(T.CH[1]))
+        p.drawText(gx + 8, gy + 18, "Y: CH2 %s/под" % mv_text(b["vdiv_mv"]))
 
     def draw_annotations(self, p, gx, gy, gw, gh):
         """Смуга з декодованими байтами над нижнім краєм сітки."""
@@ -585,8 +693,12 @@ class ScopeView(QWidget):
             p.setFont(T.sans(12))
             p.setPen(QColor(T.FAINT))
             p.drawText(QRectF(gx, gy + gh / 2 - 34, gw, 24), Qt.AlignmentFlag.AlignCenter, hint)
+        elif self.math_mode == 4:
+            self.draw_xy(p, gx, gy, gw, gh)
         else:
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            if self.math:
+                self.draw_math(p, gx, gy, gw, gh)
             for i, ch in enumerate(d["channels"]):
                 if not ch["enabled"] or not ch["volts"]:
                     continue
@@ -612,7 +724,7 @@ class ScopeView(QWidget):
         # channel zero markers: small boxes with the channel number at the left edge
         p.setFont(T.mono(10, True))
         for i, color in enumerate(T.CH):
-            if cfg and not cfg[6 + i * 5]:
+            if self.math_mode == 4 or (cfg and not cfg[6 + i * 5]):
                 continue
             zy = int(min(max(ch_zero(i), gy + 7), gy + gh - 7))
             p.fillRect(2, zy - 7, 14, 14, QColor(color))
@@ -620,7 +732,7 @@ class ScopeView(QWidget):
             p.drawText(2, zy - 7, 14, 14, Qt.AlignmentFlag.AlignCenter, str(i + 1))
 
         # trigger level: dashed line + tag "T 6.00 В" at the right edge
-        if cfg:
+        if cfg and self.math_mode != 4:
             src = cfg[2] - 1
             vdiv_v = vdiv_mv(cfg[8 + src * 5], cfg[7 + src * 5]) / 1000.0
             lvl_v = (cfg[4] - 128) * vdiv_v / link.COUNTS_PER_DIV
@@ -1296,7 +1408,18 @@ class Main(QMainWindow):
         self.dec_btn.setCheckable(True)
         self.dec_btn.setToolTip("Розібрати UART, I2C або SPI з осцилограми (увесь буфер, 2048 точок)")
         self.dec_btn.toggled.connect(self.on_dec_toggled)
-        for w in (self.run_btn, auto, self.read_btn, self.show_all, self.cursor_box, self.fft_btn, self.dec_btn):
+        self.more_btn = QPushButton("Вимірювання+")
+        self.more_btn.setCheckable(True)
+        self.more_btn.setToolTip("Період, шпаруватість, фронти 10-90 %, викид, RMS змінної складової -\n"
+                                 "з усього буфера захоплення (пораховано програмою)")
+        self.more_btn.toggled.connect(self.on_more_toggled)
+        self.math_box = QComboBox()
+        for text in self.MATH_MODES:
+            self.math_box.addItem(text)
+        self.math_box.setToolTip("Математика каналів (третя траса M зі своєю шкалою) або режим XY")
+        self.math_box.currentIndexChanged.connect(self.on_math_mode)
+        for w in (self.run_btn, auto, self.read_btn, self.show_all, self.cursor_box, self.fft_btn, self.dec_btn,
+                  self.more_btn, self.math_box):
             if w in (self.read_btn, self.cursor_box):
                 tb.addSpacing(8)
             tb.addWidget(w)
@@ -1337,6 +1460,7 @@ class Main(QMainWindow):
         tiles_row.setSpacing(6)
         self.meas_tiles = []
         self.meas_heads = []
+        self.meas_more = []
         for i in range(2):
             f, fl = T.panel("Канал %d" % (i + 1), T.CH[i])
             fl.setContentsMargins(8, 6, 8, 8)
@@ -1354,6 +1478,18 @@ class Main(QMainWindow):
                 tiles[key] = t
                 grid.addWidget(t)
             fl.addLayout(grid)
+            more = QWidget()
+            g2 = QHBoxLayout(more)
+            g2.setContentsMargins(0, 2, 0, 0)
+            g2.setSpacing(4)
+            mt = {}
+            for key, name in self.MORE_MEAS:
+                t = T.Tile(name, T.CH[i], big=12)
+                mt[key] = t
+                g2.addWidget(t)
+            more.hide()
+            fl.addWidget(more)
+            self.meas_more.append((more, mt))
             self.meas_tiles.append(tiles)
             self.meas_heads.append((head, state))
             tiles_row.addWidget(f)
@@ -1717,6 +1853,72 @@ class Main(QMainWindow):
         self.dec_thr.setValue(thr)
         self.on_dec_options()
         self.dec_btn.setChecked(str(self.settings.value("scope/dec", "false")).lower() == "true")
+        self.more_btn.setChecked(str(self.settings.value("scope/more", "false")).lower() == "true")
+        self.tol_low.blockSignals(True)
+        self.tol_high.blockSignals(True)
+        try:
+            self.tol_low.setValue(float(self.settings.value("dmm/tol_low", 4.75)))
+            self.tol_high.setValue(float(self.settings.value("dmm/tol_high", 5.25)))
+        except (TypeError, ValueError):
+            pass
+        self.tol_low.blockSignals(False)
+        self.tol_high.blockSignals(False)
+        self.tol.low, self.tol.high = sorted((self.tol_low.value(), self.tol_high.value()))
+        self.tol_beep.setChecked(str(self.settings.value("dmm/tol_beep", "false")).lower() == "true")
+        self.tol_beep.toggled.connect(lambda on: self.settings.setValue("dmm/tol_beep", on))
+        self.math_box.setCurrentIndex(num("scope/math", self.math_box.count()))
+
+    MORE_MEAS = (("period", "Період"), ("duty", "Шпаруватість"), ("rise", "Наростання"), ("fall", "Спад"),
+                 ("over", "Викид"), ("acrms", "RMS ~"))
+    MATH_MODES = ("Математика: вимк", "M = CH1 + CH2", "M = CH1 − CH2", "M = CH1 × CH2", "XY: CH1 → X, CH2 → Y")
+
+    def on_more_toggled(self, on):
+        for w, _t in self.meas_more:
+            w.setVisible(on)
+        self.settings.setValue("scope/more", on)
+
+    def on_math_mode(self, idx):
+        self.scope_view.set_math(idx)
+        self.settings.setValue("scope/math", idx)
+
+    def show_more_meas(self, i, d):
+        """Другий рядок плиток каналу: вимірювання з усього буфера (scope_math.pulse)."""
+        _w, t = self.meas_more[i]
+        p = None
+        ch = d["channels"][i] if d and d.get("valid") else None
+        if ch and ch["enabled"] and ch["volts"]:
+            k = (ch["vdiv_mv"] or 0) / link.COUNTS_PER_DIV / 1000.0
+            p = SM.pulse(ch["volts"], d["period_ns"], min_span=8 * k)
+
+        def put(key, value, unit, lim=False):
+            if value is None:
+                t[key].set("---")
+            else:
+                num, u = T.si(value, unit, 3)
+                t[key].set(("< " if lim else "") + num, u)
+
+        put("period", p and p["period_ns"] and p["period_ns"] * 1e-9, "с")
+        if p and p["duty"] is not None:
+            t["duty"].set("%.1f" % p["duty"], "%")
+        else:
+            t["duty"].set("---")
+        put("rise", p and p["rise_ns"] and p["rise_ns"] * 1e-9, "с", bool(p and p["rise_lim"]))
+        put("fall", p and p["fall_ns"] and p["fall_ns"] * 1e-9, "с", bool(p and p["fall_lim"]))
+        if p and p["overshoot"] is not None:
+            t["over"].set("%.1f" % p["overshoot"], "%")
+        else:
+            t["over"].set("---")
+        put("acrms", p and p["ac_rms"], "В")
+        tip = ""
+        if p and p["width_pos_ns"] is not None:
+            tip = "Ширина +: %s   Ширина −: %s" % (" ".join(T.si(p["width_pos_ns"] * 1e-9, "с", 3)),
+                                                 " ".join(T.si(p["width_neg_ns"] * 1e-9, "с", 3)))
+        t["duty"].setToolTip(tip)
+        lim_tip = "«<» - фронт коротший за 2 відліки: швидший, ніж видно на цій розгортці"
+        t["rise"].setToolTip(lim_tip)
+        t["fall"].setToolTip(lim_tip)
+        if p and p["preshoot"] is not None:
+            t["over"].setToolTip("Викид угору від рівня «верх»; вниз від «низу»: %.1f %%" % p["preshoot"])
 
     def build_export_panel(self):
         f, v = T.panel("Експорт захоплення", T.MODE["scope"])
@@ -2054,6 +2256,8 @@ class Main(QMainWindow):
                 tiles["freq"].set(*T.si(m["freq"], "Гц", 4))
             else:
                 tiles["freq"].set("---")
+            if self.more_btn.isChecked():
+                self.show_more_meas(i, d)
         if d and d.get("upstream"):
             for i in range(2):
                 self.meas_heads[i][0].setText("(%s/под)" % d["channels"][i].get("vdiv_label", ""))
@@ -2406,7 +2610,7 @@ class Main(QMainWindow):
         sg = QHBoxLayout()
         sg.setSpacing(6)
         self.dmm_tiles = {}
-        for key, name in (("min", "Мін"), ("max", "Макс"), ("avg", "Середнє"), ("n", "Вимірів")):
+        for key, name in (("min", "Мін"), ("max", "Макс"), ("avg", "Середнє"), ("sigma", "σ"), ("n", "Вимірів")):
             t = T.Tile(name, T.TEXT if key == "n" else green, big=16)
             self.dmm_tiles[key] = t
             sg.addWidget(t)
@@ -2414,6 +2618,27 @@ class Main(QMainWindow):
         self.dmm_stats_note = T.muted("Статистика - за вимірами на графіку (з моменту зміни режиму або «Очистити»).",
                                       True)
         rv.addWidget(self.dmm_stats_note)
+        # допуск: межі в основних одиницях (прилад сам перемикає мВ/В, кОм/МОм)
+        self.tol_on = QCheckBox("Допуск")
+        self.tol_on.setToolTip("Перевіряти кожен вимір: чи він між «від» і «до». Межі - в основних одиницях\n"
+                               "(В, Ом, Ф, А), тож перемикання меж приладу (мВ ↔ В) їм не заважає.")
+        self.tol_low = QDoubleSpinBox()
+        self.tol_high = QDoubleSpinBox()
+        for w in (self.tol_low, self.tol_high):
+            w.setRange(-1e9, 1e9)
+            w.setDecimals(6)
+            w.setKeyboardTracking(False)
+            w.valueChanged.connect(self.tol_changed)
+        self.tol_unit = T.muted("В")
+        self.tol_beep = QCheckBox("Звук")
+        self.tol_beep.setToolTip("Сигнал ПК, коли вимір виходить за межі (і далі раз на 2 с, поки поза допуском)")
+        self.tol_verdict = QLabel("")
+        self.tol_verdict.setFont(T.mono(13, True))
+        self.tol_on.toggled.connect(self.tol_changed)
+        rv.addLayout(hbox(self.tol_on, T.muted("від"), self.tol_low, T.muted("до"), self.tol_high, self.tol_unit,
+                          self.tol_beep, None, self.tol_verdict))
+        self.tol = dmm_stats.Tolerance()
+        self.tol_base_unit = None
         top.addWidget(rf, 3)
 
         # запис у файл
@@ -2816,7 +3041,13 @@ class Main(QMainWindow):
         png = QPushButton("PNG")
         png.setToolTip("Зберегти знімок екрана приладу (×2, без згладжування)")
         png.clicked.connect(self.save_screen_png)
-        mf, mv = T.panel("Дзеркало екрана приладу", T.MODE["scope"], [self.frame_lbl, self.screen_on, png])
+        self.shot_btn = QPushButton("Знімок екрана")
+        self.shot_btn.setToolTip("Прошивка upstream: прилад зберігає екран як IMG_NN.BMP на своєму диску,\n"
+                                 "програма показує його тут. Потрібен режим USB ДИСК+COM.")
+        self.shot_btn.clicked.connect(self.take_shot)
+        self.shot_btn.hide()
+        mf, mv = T.panel("Дзеркало екрана приладу", T.MODE["scope"],
+                         [self.frame_lbl, self.shot_btn, self.screen_on, png])
         self.screen_lbl = QLabel("Дзеркало вимкнено - увімкни «Живе дзеркало»")
         self.screen_lbl.setMinimumSize(320, 240)
         self.screen_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -3031,6 +3262,9 @@ class Main(QMainWindow):
         if on and self.show_all.isChecked():
             self.show_all.setChecked(False)
         self.up_row.setVisible(on)
+        self.shot_btn.setVisible(on)
+        if on and getattr(self, "last_screen", None) is None:
+            self.screen_lbl.setText("Прошивка upstream: живого дзеркала немає - натисни «Знімок екрана»")
 
     def up_job(self, fn):
         if self.worker and self.upstream:
@@ -3068,6 +3302,7 @@ class Main(QMainWindow):
         self.worker.devlog.connect(self.on_devlog)
         self.worker.want_log = self.log_on.isChecked()
         self.worker.failed.connect(self.on_failed)
+        self.worker.shot.connect(self.on_shot)
         if self.log_file is None:
             self.open_log_file()
         self.log_line("--- підключення до %s" % port)
@@ -3138,9 +3373,36 @@ class Main(QMainWindow):
         u = d["unit"]
         self.dmm_tiles["min"].set("%.5g" % min(vals), u)
         self.dmm_tiles["max"].set("%.5g" % max(vals), u)
-        self.dmm_tiles["avg"].set("%.5g" % (sum(vals) / len(vals)), u)
+        avg = sum(vals) / len(vals)
+        self.dmm_tiles["avg"].set("%.5g" % avg, u)
+        sig = math.sqrt(sum((v - avg) ** 2 for v in vals) / (len(vals) - 1)) if len(vals) > 1 else 0.0
+        self.dmm_tiles["sigma"].set("%.3g" % sig, u)
         self.dmm_tiles["n"].set("%d" % len(vals))
+        if self.tol_on.isChecked():
+            self.tol_check(value, d["unit"], now)
         self.dmm_graph.set_points(self.dmm_hist)
+
+    def tol_changed(self, *_):
+        lo, hi = self.tol_low.value(), self.tol_high.value()
+        self.tol.low, self.tol.high = min(lo, hi), max(lo, hi)
+        self.tol.reset()
+        self.settings.setValue("dmm/tol_low", lo)
+        self.settings.setValue("dmm/tol_high", hi)
+        self.tol_verdict.setText("чекаю на вимір…" if self.tol_on.isChecked() else "")
+        self.tol_verdict.setStyleSheet("color:%s;" % T.MUTED)
+
+    def tol_check(self, value, unit, now):
+        v, base = dmm_stats.to_base(value, unit)
+        if base != self.tol_base_unit:                     # інша величина - лічильники з нуля
+            self.tol_base_unit = base
+            self.tol_unit.setText(base)
+            self.tol.reset()
+        ok, beep = self.tol.check(v, now)
+        self.tol_verdict.setText("%s   поза: %d з %d" % ("✔ У ДОПУСКУ" if ok else "✘ ПОЗА ДОПУСКОМ",
+                                                        self.tol.outside, self.tol.checked))
+        self.tol_verdict.setStyleSheet("color:%s;" % (T.GOOD if ok else T.BAD))
+        if beep and self.tol_beep.isChecked():
+            QApplication.beep()
 
     def on_dmm_rel(self, on):
         self.dmm_rel_zero = None
@@ -3182,6 +3444,50 @@ class Main(QMainWindow):
             self.status_line.set_part(self.status_line.frame, "Кадр %d мс" % ms)
             self.status_line.set_part(self.status_line.errors, "Збоїв %d" % self.worker.total_errors,
                                       T.BAD if self.worker.total_errors else None)
+
+    def take_shot(self):
+        if not (self.worker and self.upstream):
+            return
+        self.shot_btn.setEnabled(False)
+        self.frame_lbl.setText("знімок…")
+        w = self.worker
+
+        def job(dev):
+            disks = arb_wave.find_device_disks()
+            before = upstream_link.shot_files(disks)
+            err = dev.shot()
+            path = None
+            if not err:
+                end = time.monotonic() + 4.0              # ОС бачить новий файл не одразу
+                while path is None and time.monotonic() < end:
+                    after = upstream_link.shot_files(arb_wave.find_device_disks())
+                    new = [p for p, size in after.items() if before.get(p) != size and size > 66]
+                    if new:
+                        path = max(new)
+                    else:
+                        time.sleep(0.3)
+            w.shot.emit({"err": err, "path": path, "disks": disks})
+
+        w.submit(job)
+
+    def on_shot(self, r):
+        self.shot_btn.setEnabled(True)
+        if r["err"]:
+            self.frame_lbl.setText("")
+            self.status_line.showMessage("Знімок не зроблено: %s" % r["err"], 8000)
+            return
+        img = QImage(r["path"]) if r["path"] else QImage()
+        if img.isNull():
+            self.frame_lbl.setText("збережено на приладі")
+            self.status_line.showMessage(
+                "Прилад зберіг знімок IMG_NN.BMP на своєму диску, але програма його не бачить%s. "
+                "Відкрий диск приладу (можливо, після перепідключення USB)." %
+                ("" if r["disks"] else ": диск приладу не змонтовано"), 12000)
+            return
+        self.last_screen = img.convertToFormat(QImage.Format.Format_RGB16)
+        self.show_screen()
+        self.frame_lbl.setText(os.path.basename(r["path"]))
+        self.status_line.showMessage("Знімок: %s" % r["path"], 8000)
 
     def show_screen(self):
         img = getattr(self, "last_screen", None)

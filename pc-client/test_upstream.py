@@ -69,13 +69,17 @@ for fn in (d.scope_all, d.scope_cfg, d.screen, d.log, d.state):
     except L.LinkError as e:
         assert "upstream" in str(e)
 assert not d.caps["scope_cfg"] and L.Device.caps["scope_cfg"]
+d.feed("$SHOT,ERR,FULL")
+assert d.shot_reply == ["ERR", "FULL"] and d.caps["shot"] and not L.Device.caps["shot"]
 d.feed("garbage")                                         # не $ - ігнорується
 d.feed("$WAVE,3,00")
 
 # --- із симулятором: наш протокол не відповідає, upstream пізнається
 if sys.platform.startswith("linux"):
+    import tempfile
     import sim_upstream
-    path, stop, (_, _, st) = sim_upstream.start()
+    disk = tempfile.mkdtemp(prefix="up_disk_")
+    path, stop, (_, _, st) = sim_upstream.start(disk)
     t0 = time.monotonic()
     fork = L.Device(path)
     try:
@@ -112,6 +116,13 @@ if sys.platform.startswith("linux"):
     up.key("MENU")
     time.sleep(0.2)
     assert "MENU" in st["keys"]
+    before = U.shot_files([disk])
+    assert up.shot() is None
+    after = U.shot_files([disk])
+    new = [p for p in after if p not in before]
+    assert len(new) == 1 and new[0].endswith("IMG_01.BMP") and after[new[0]] == 66 + 320 * 240 * 2
+    st["disk"] = None
+    assert up.shot() == "диск приладу не читається"
     up.close()
     stop.set()
     print("upstream: розбір, команди, симулятор - OK (пізнавання %.1f с)" % took)

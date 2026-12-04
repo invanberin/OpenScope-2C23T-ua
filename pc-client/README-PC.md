@@ -12,24 +12,27 @@ Desktop client for the **FNIRSI 2C23T HW V0.4** running firmware from the
 With upstream firmware without the fork's changes (v2026.12.4, its own CDC protocol) the client runs in a
 **limited mode**: multimeter, generator (built-in waveforms, frequency, amplitude, duty cycle, writing an
 arbitrary waveform to the disk), virtual keys, and a scope with 300 visible points per channel and settings
-in steps (timebase ±, V/div ±). There is no full buffer, trigger and channel settings, recipes, screen
-mirror, log or calibration. The device follows the open tab's mode. Tested only against a simulator.
+in steps (timebase ±, V/div ±); single screenshots via `SHOT` instead of the screen mirror. There is no full
+buffer, trigger and channel settings, recipes, live mirror, log or calibration. The device follows the open tab's mode. Tested only against a simulator.
 
 ## Features
 
 - **Scope**: the full 2048-point buffer, time and voltage cursors, spectrum (FFT, windows, averaging),
-  UART / I2C / SPI decoders, CSV, PNG and PulseView `.sr` export.
+  UART / I2C / SPI decoders, CSV, PNG and PulseView `.sr` export; extra measurements from the whole buffer
+  (period, duty cycle, 10–90 % rise and fall, overshoot, AC RMS), channel math (CH1 ± CH2, CH1 × CH2) and XY.
 - **Measurement recipes**: ready-made scope setups for common tasks.
-- **Multimeter**: reading, graph, CSV logging.
+- **Multimeter**: reading, graph, CSV logging; min / max / mean / σ; tolerance check with a PC sound.
 - **Generator**: waveform, frequency, amplitude, duty cycle; **arbitrary waveform editor** (draw with the
   mouse, ready-made shapes, write the CSV to the device's disk).
-- **Screen and keys**: mirror of the device's screen, virtual keys, PNG snapshot.
+- **Screen and keys**: mirror of the device's screen, virtual keys, PNG snapshot; with upstream firmware a
+  single screenshot via its `SHOT` command (the device saves `IMG_NN.BMP` to its disk, needs DISK+COM).
 - **Log**: device events (keys, modes, USB, calibration).
 
 ## Tested on a device
 
 The main tabs (scope, multimeter, generator, mirror, log) worked with firmware u10–u16. **Not tested on a
-device**: use with u2.0, cursors, spectrum, decoders, the arbitrary waveform editor, these packaged builds, the limited mode with upstream firmware.
+device**: use with u2.0, cursors, spectrum, decoders, the arbitrary waveform editor, these packaged builds, the limited mode with upstream firmware, the extra
+measurements, channel math and XY, the multimeter tolerance check, the `SHOT` screenshot.
 Please report what you find:
 [how to report](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md#how-to-report).
 

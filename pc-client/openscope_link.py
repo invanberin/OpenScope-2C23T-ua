@@ -28,7 +28,7 @@ class LinkError(Exception):
 class Device:
     protocol = "fork"
     caps = {"scope_full": True, "scope_cfg": True, "screen": True, "log": True, "diag": True,
-            "settings": True, "cal": True}
+            "settings": True, "cal": True, "shot": False}
     saw_upstream = False    # під час *IDN? приходили лише рядки upstream ("$...")
 
     def __init__(self, port, timeout=2.0):

@@ -18,7 +18,7 @@ Statuses: **verified**, **partial**, **failure**, **not tested**. State as of 20
 | Zero calibration via `CAL:ZERO` | `tests/scope_measurements.c`: start codes, before/after, noise, cancel | passes |
 | HW4.0 build | `tools/build_hw4.sh` | 235,062 B, fits |
 | Older boards (&lt;HW4.0) build | same build with the `release-lt-hw4` layout | 223,823 of 229,376 B (97.6 %); not tested on a device and not published |
-| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (upstream firmware simulator) | pass |
+| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (upstream firmware simulator), `test_dmm_stats.py` | pass |
 | Client look | window screenshots with the simulator and synthetic frames (UART 115200, I2C 100 kHz, SPI) | checked by eye |
 
 Running the host tests (Linux, no clang):
@@ -27,7 +27,7 @@ Running the host tests (Linux, no clang):
 pip install ziglang==0.13.0
 make -k test CLANG="python3 -m ziglang cc" \
   HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
-cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream; do python3 $t.py; done
+cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream test_dmm_stats; do python3 $t.py; done
 ```
 
 `-UNDEBUG` is needed: `zig cc -O2` defines `NDEBUG` by itself, which removes the tests' `assert`s.
@@ -72,6 +72,9 @@ decoders, any board with UART / I2C / SPI (Arduino, a USB-UART adapter, an I2C s
 | P12 | USB DISK or DISK+COM; Generator tab → "Редактор довільної форми…": Кардіограма, write as `CARDIO`; on the device Generator → ARBITRARY, pick `CARDIO`, look at the output on CH1 | the disk is found by itself; the device lists the file; the scope shows the drawn shape at the set frequency | not tested |
 | P13 | Packaged client from Releases on Windows 10/11 and on Linux: start, connect, Log tab, close | starts without Python; logs and recipes next to the program file | not tested |
 | P14 | Device with plain upstream v2026.12.4 firmware (no fork), USB DISK+COM; client: connect, go through the Scope, Multimeter, Generator, Screen and keys tabs | connects in ~3 s, labelled "limited mode"; the device switches mode to match the tab; scope shows 300 points, "Timebase ±" and "V/div ±" change the device's settings; meter reading shown; generator starts and changes frequency; virtual keys work | not tested |
+| P15 | Device generator → CH1 (square 1 kHz, duty 25 %), CH2 a sine; "Measurements+"; math CH1 − CH2; XY | period 1 ms, duty ≈25 %, edges shown with "<" on a slow timebase; trace M matches the channel difference; XY draws a figure from both channels | not tested |
+| P16 | Multimeter DC V on a steady voltage; "Tolerance" with limits around it, "Sound"; move the voltage outside | small σ; "✔ IN TOLERANCE", then "✘ OUT OF TOLERANCE" and a PC sound; switching between mV and V ranges does not break the check | not tested |
+| P17 | Upstream firmware, USB DISK+COM, Screen and keys tab → "Screenshot" | IMG_NN.BMP appears on the device's disk and the client shows it; if it cannot see it, it says where to look | not tested |
 
 ## 3. Known limits
 

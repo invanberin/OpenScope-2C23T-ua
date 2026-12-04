@@ -272,3 +272,131 @@ class SpectrumAccumulator:
                                                                       zip(self.peak, spec["rms"])]
             out["rms"] = list(self.peak)
         return out
+
+
+# ------------------------------------------------------------------ автовимірювання (весь буфер)
+def levels(volts):
+    """Рівні «верх» і «низ» як у цифрових осцилографів: найчастіше значення у верхній і нижній половині
+    (гістограма); якщо явного плато немає (синус, трикутник) - максимум і мінімум."""
+    vmax, vmin = max(volts), min(volts)
+    mid = (vmax + vmin) / 2
+
+    def mode(vals, fallback):
+        if not vals:
+            return fallback
+        hist = {}
+        for v in vals:
+            k = round(v, 6)
+            hist[k] = hist.get(k, 0) + 1
+        best = max(hist, key=lambda k: (hist[k], abs(k - mid)))
+        return best if hist[best] >= 0.15 * len(vals) else fallback
+
+    return mode([v for v in volts if v > mid], vmax), mode([v for v in volts if v < mid], vmin)
+
+
+def _crossings(volts, level, hyst):
+    """Перетини рівня з гістерезисом: ([зростання], [спад]) - дробові номери точок."""
+    up, down, state = [], [], None
+    for i, v in enumerate(volts):
+        if state is None:
+            if v > level + hyst:
+                state = True
+            elif v < level - hyst:
+                state = False
+            continue
+        if not state and v > level + hyst:
+            state = True
+            up.append(_cross_at(volts, i, level, rising=True))
+        elif state and v < level - hyst:
+            state = False
+            down.append(_cross_at(volts, i, level, rising=False))
+    return up, down
+
+
+def _cross_at(volts, i, level, rising):
+    """Точне місце перетину рівня перед точкою i (лінійна інтерполяція)."""
+    j = i
+    while j > 0 and (volts[j - 1] > level if rising else volts[j - 1] < level):
+        j -= 1
+    if j == 0:
+        return float(i)
+    a, b = volts[j - 1], volts[j]
+    return j - 1 + ((level - a) / (b - a) if b != a else 0.0)
+
+
+def _edge_time(volts, at, lo, hi, rising):
+    """Час фронту між рівнями lo і hi (10 % і 90 %) біля перетину at; у точках або None."""
+    n = len(volts)
+    c = int(at)
+    s = c
+    # назад до точки за початковим рівнем, вперед до точки за кінцевим
+    start_ok = (lambda v: v <= lo) if rising else (lambda v: v >= hi)
+    end_ok = (lambda v: v >= hi) if rising else (lambda v: v <= lo)
+    while s > 0 and not start_ok(volts[s]):
+        s -= 1
+    e = min(c + 1, n - 1)
+    while e < n - 1 and not end_ok(volts[e]):
+        e += 1
+    if not start_ok(volts[s]) or not end_ok(volts[e]):
+        return None
+    first, last = (lo, hi) if rising else (hi, lo)
+
+    def cross(level, a_idx, b_idx):
+        for k in range(a_idx, b_idx):
+            a, b = volts[k], volts[k + 1]
+            if (a - level) * (b - level) <= 0 and a != b:
+                return k + (level - a) / (b - a)
+        return float(a_idx)
+
+    t1 = cross(first, s, e)
+    t2 = cross(last, s, e)
+    return max(t2 - t1, 0.0)
+
+
+def pulse(volts, period_ns, min_span=0.0):
+    """Розширені вимірювання з усього буфера: період, шпаруватість, ширини імпульсів, фронти 10-90 %,
+    викиди, RMS змінної складової. Значення, які не визначити з кадру, - None.
+
+    rise_lim / fall_lim = True: фронт коротший за 2 відліки, тобто швидший, ніж прилад може показати
+    на цій розгортці (у таблиці - «< …»)."""
+    n = len(volts)
+    if n < 8 or not period_ns:
+        return None
+    vmax, vmin = max(volts), min(volts)
+    mean = sum(volts) / n
+    out = {"ac_rms": math.sqrt(sum((v - mean) ** 2 for v in volts) / n), "period_ns": None, "freq": None,
+           "duty": None, "width_pos_ns": None, "width_neg_ns": None, "rise_ns": None, "fall_ns": None,
+           "rise_lim": False, "fall_lim": False, "overshoot": None, "preshoot": None,
+           "top": vmax, "base": vmin, "amp": vmax - vmin}
+    if vmax - vmin <= max(min_span, 1e-9):
+        return out
+    top, base = levels(volts)
+    amp = top - base
+    if amp <= 0:
+        return out
+    out.update(top=top, base=base, amp=amp,
+               overshoot=max(vmax - top, 0.0) / amp * 100, preshoot=max(base - vmin, 0.0) / amp * 100)
+    mid = (top + base) / 2
+    up, down = _crossings(volts, mid, amp * 0.1)
+    if len(up) >= 2:
+        per = (up[-1] - up[0]) / (len(up) - 1)
+        out["period_ns"] = per * period_ns
+        out["freq"] = 1e9 / out["period_ns"]
+        highs = []
+        for a, b in zip(up, up[1:]):
+            fall = [d for d in down if a < d < b]
+            if fall:
+                highs.append(fall[0] - a)
+        if highs:
+            hi = sum(highs) / len(highs)
+            out["duty"] = hi / per * 100
+            out["width_pos_ns"] = hi * period_ns
+            out["width_neg_ns"] = (per - hi) * period_ns
+    lo_l, hi_l = base + 0.1 * amp, base + 0.9 * amp
+    for key, edges, rising in (("rise", up, True), ("fall", down, False)):
+        times = [t for t in (_edge_time(volts, at, lo_l, hi_l, rising) for at in edges) if t is not None]
+        if times:
+            t = sum(times) / len(times)
+            out[key + "_lim"] = t < 2.0
+            out[key + "_ns"] = max(t, 2.0) * period_ns if t < 2.0 else t * period_ns
+    return out

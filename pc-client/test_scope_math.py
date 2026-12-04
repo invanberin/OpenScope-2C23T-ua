@@ -107,4 +107,28 @@ out = acc.add(spec([2, 1, 0]))
 assert out["rms"] == [2, 5, 0]
 acc.reset()
 assert acc.add(spec([0, 1, 0]))["rms"] == [0, 1, 0]
+# --- автовимірювання з усього буфера
+sq = [1.0 if (i % 200) < 50 else 0.0 for i in range(2048)]           # 25 %, період 200 точок
+r = S.pulse(sq, 100.0)
+assert close(r["period_ns"], 20000, 1e-9) and close(r["duty"], 25.0, 1e-9)
+assert close(r["width_pos_ns"], 5000, 1e-9) and close(r["width_neg_ns"], 15000, 1e-9)
+assert r["rise_lim"] and r["fall_lim"] and r["rise_ns"] == 200.0        # фронт у 1 відлік: «< 2 відліки»
+assert r["top"] == 1.0 and r["base"] == 0.0 and r["overshoot"] == 0.0
+ramp = [(min((i % 200) / 10, 1.0) if i % 200 < 100 else max(1 - ((i % 200) - 100) / 20, 0.0)) for i in range(2048)]
+r = S.pulse(ramp, 100.0)
+assert close(r["rise_ns"], 800, 1e-6) and close(r["fall_ns"], 1600, 1e-6) and not r["rise_lim"]
+assert close(r["duty"], 52.5, 1e-6)
+ov = [(1.2 if (i % 200) in (0, 1) else 1.0 if (i % 200) < 100 else 0.0) for i in range(2048)]
+r = S.pulse(ov, 100.0)
+assert close(r["overshoot"], 20.0, 1e-6) and r["top"] == 1.0              # рівень «верх» - плато, не викид
+sn = [math.sin(2 * math.pi * i / 256) for i in range(2048)]
+r = S.pulse(sn, 100.0)
+assert close(r["period_ns"], 25600, 1e-6) and close(r["duty"], 50.0, 0.5) and close(r["ac_rms"], 0.7071, 1e-3)
+assert r["top"] == max(sn) and r["overshoot"] == 0.0                       # синус: без плато - максимум
+flat = S.pulse([0.5] * 2048, 100.0)
+assert flat["period_ns"] is None and flat["duty"] is None and flat["ac_rms"] == 0.0
+noise = S.pulse([0.0, 0.004] * 1024, 100.0, min_span=0.01)                 # розмах менший за поріг - шум
+assert noise["period_ns"] is None
+assert S.pulse([1.0] * 4, 100.0) is None
+
 print("scope math test OK (numpy %s)" % ("є" if S._np is not None else "немає"))
