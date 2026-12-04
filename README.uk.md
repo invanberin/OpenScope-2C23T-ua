@@ -15,7 +15,7 @@ English: [README.md](README.md).
 | Прошивка, найновіша | **u2.0** (гілка `u2.0`, на upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0) | не перевірено |
 | Прошивка, остання перевірена | **u16** (гілка `hw-v0.4`, на upstream `7dcf996`) | [v2026.10.1-u16](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u16) | перевірено |
 | Прошивка | u17 (гілка `hw-v0.4`) | [v2026.10.1-u17](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u17) | не перевірено |
-| Програма для ПК | **2C23T Control 0.9.0** (Windows, Linux) | [pc-v0.9.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.9.0) | у зібраному вигляді не перевірено |
+| Програма для ПК | **2C23T Control 0.10.0** (Windows, Linux) | [pc-v0.10.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.10.0) | у зібраному вигляді не перевірено |
 
 Усі випуски: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases).
 

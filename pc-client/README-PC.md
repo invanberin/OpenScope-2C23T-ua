@@ -2,7 +2,7 @@
 
 Українською: [README-PC.uk.md](README-PC.uk.md).
 
-Version **0.9.0**. The client has its own version numbers, unrelated to firmware versions. The early builds
+Version **0.10.0**. The client has its own version numbers, unrelated to firmware versions. The early builds
 `pc-v2026.12.4` and `pc-v2026.12.5` are the same program under its old name, OpenScope-USB-PC.
 
 Desktop client for the **FNIRSI 2C23T HW V0.4** running firmware from the

@@ -14,7 +14,7 @@ and the desktop client) on top of upstream release **v2026.12.4**. The older for
 | Firmware, newest | **u2.0** (branch `u2.0`, on upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0) | not tested |
 | Firmware, last tested | **u16** (branch `hw-v0.4`, on upstream `7dcf996`) | [v2026.10.1-u16](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u16) | tested |
 | Firmware | u17 (branch `hw-v0.4`) | [v2026.10.1-u17](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u17) | not tested |
-| Desktop client | **2C23T Control 0.9.0** (Windows, Linux) | [pc-v0.9.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.9.0) | not tested in this packaged form |
+| Desktop client | **2C23T Control 0.10.0** (Windows, Linux) | [pc-v0.10.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.10.0) | not tested in this packaged form |
 
 All releases: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases).
 
