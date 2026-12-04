@@ -1177,7 +1177,7 @@ class Main(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("OpenScope 2C23T - програма для ПК %s" % paths.APP_VERSION)
+        self.setWindowTitle("2C23T Control %s - програма для FNIRSI 2C23T" % paths.APP_VERSION)
         self.worker = None
         self.last_edit = 0.0
         self.cfg_cache = None
@@ -1240,7 +1240,7 @@ class Main(QMainWindow):
         fl.addWidget(self.dev_lbl)
         v.addWidget(foot)
         self.status_hold_until = 0.0
-        self.settings = QSettings("OpenScope", "OpenScope-USB-PC")
+        self.settings = QSettings("OpenScope", "OpenScope-USB-PC")   # стара назва: щоб налаштування вікна не загубилися
         self.restore_scope_view()
         self.fill_ports()
         self.active_checks = []

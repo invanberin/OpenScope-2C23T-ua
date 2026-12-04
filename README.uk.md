@@ -8,6 +8,17 @@
 
 English: [README.md](README.md).
 
+## Найсвіжіші версії
+
+| Що | Версія | Завантажити | На приладі |
+|---|---|---|---|
+| Прошивка, найновіша | **u2.0** (гілка `u2.0`, на upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0) | не перевірено |
+| Прошивка, остання перевірена | **u16** (гілка `hw-v0.4`, на upstream `7dcf996`) | [v2026.10.1-u16](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u16) | перевірено |
+| Прошивка | u17 (гілка `hw-v0.4`) | [v2026.10.1-u17](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u17) | не перевірено |
+| Програма для ПК | **2C23T Control 0.9.0** (Windows, Linux) | [pc-v0.9.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.9.0) | у зібраному вигляді не перевірено |
+
+Усі випуски: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases).
+
 > ## ⚠ На реальному приладі не перевірено
 > Станом на 2026-12-04 **жодну частину цієї гілки ще не запускали на приладі.** Хост-тести і збірка
 > прошивки проходять, але прилад цією прошивкою не прошивали. Беріть її, лише якщо готові повернутися на
@@ -29,7 +40,7 @@ English: [README.md](README.md).
 | Протокол ПК | Текстовий протокол форку ([docs/PROTOCOL.md](docs/PROTOCOL.md)) поруч із командами CDC upstream | не перевірено |
 | Діагностика | Журнал подій приладу (`LOG?`), час циклу й частота (`DIAG?`) | не перевірено |
 | Калібрування | `CAL:ZERO` через COM запускає калібрування нуля upstream (те саме, що довге `AUTO`) | не перевірено |
-| Програма для ПК | [`pc-client/`](pc-client): працює з u17 і u2.0; курсори, спектр (FFT), декодери UART / I2C / SPI, редактор довільної форми (намалювати чи вибрати форму й записати CSV на диск приладу) | лише симулятор і синтетичні сигнали |
+| Програма для ПК | [`pc-client/`](pc-client), **2C23T Control**: працює з u17 і u2.0; курсори, спектр (FFT), декодери UART / I2C / SPI, редактор довільної форми (намалювати чи вибрати форму й записати CSV на диск приладу) | лише симулятор і синтетичні сигнали |
 
 Решта можливостей — з upstream v2026.12.4: новий інтерфейс, калібрування нуля на приладі, перенесення
 заводського калібрування, оновлення прошивки з приладу, Bode, FFT, розгортка генератора тощо. Опис upstream —
@@ -51,7 +62,7 @@ English: [README.md](README.md).
 - Прошивка: `tools/build_hw4.sh` (zig 0.13.0, `pip install ziglang==0.13.0`) або `make release` з upstream.
 - Тести й план перевірки на приладі: [docs/TESTING.uk.md](docs/TESTING.uk.md).
 - Протокол COM: [docs/PROTOCOL.md](docs/PROTOCOL.md).
-- Програма для ПК без встановлення Python (Windows, Linux): [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases) (теги `pc-v*`), опис —
+- Програма для ПК **2C23T Control** без встановлення Python (Windows, Linux): [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases) (теги `pc-v*`), опис —
   [pc-client/README-PC.uk.md](pc-client/README-PC.uk.md). З вихідників: `cd pc-client && python openscope_gui.py` (потрібні `PyQt6`, `pyserial`; `numpy` — за
   бажанням, пришвидшує FFT).
 

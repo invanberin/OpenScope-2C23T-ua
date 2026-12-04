@@ -3,14 +3,14 @@
 - Запуск із вихідників (python openscope_gui.py): усе поруч зі скриптами, як і раніше.
 - Зібрана програма (PyInstaller): незмінні файли (бібліотека рецептів, шрифти) - всередині програми;
   журнали й свої рецепти - поруч із файлом програми, а якщо туди писати не можна - у теці користувача
-  (Windows: %LOCALAPPDATA%\\OpenScope-USB-PC, Linux: ~/.local/share/OpenScope-USB-PC).
+  (Windows: %LOCALAPPDATA%\\2C23T-Control, Linux: ~/.local/share/2C23T-Control).
 """
 import os
 import shutil
 import sys
 
-APP_NAME = "OpenScope-USB-PC"
-APP_VERSION = "2026.12.5"                               # версія програми для ПК (тег pc-v<версія>)
+APP_NAME = "2C23T-Control"                             # назва програми для ПК і її файлів
+APP_VERSION = "0.9.0"                                   # власна версія програми (тег pc-v<версія>), не залежить від прошивки
 FROZEN = bool(getattr(sys, "frozen", False))
 SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 RES_DIR = getattr(sys, "_MEIPASS", SRC_DIR)            # лише читання

@@ -1,6 +1,9 @@
-# OpenScope-USB-PC — програма для ПК
+# 2C23T Control — програма для ПК
 
 English: [README-PC.md](README-PC.md).
+
+Версія **0.9.0**. Програма має власну нумерацію версій, не пов'язану з версіями прошивки. Ранні збірки
+`pc-v2026.12.4` і `pc-v2026.12.5` — це та сама програма під старою назвою OpenScope-USB-PC.
 
 Програма для **FNIRSI 2C23T HW V0.4** з прошивкою форку
 [OpenScope-2C23T-ua](https://github.com/invanberin/OpenScope-2C23T-ua): u17 (гілка `hw-v0.4`) або u2.0 (гілка
@@ -32,14 +35,14 @@ English: [README-PC.md](README-PC.md).
 
 ## Запуск
 
-**Windows 10/11**: розпакуйте zip і запустіть `OpenScope-USB-PC.exe`. Програма не підписана, тому SmartScreen
+**Windows 10/11**: розпакуйте zip і запустіть `2C23T-Control.exe`. Програма не підписана, тому SmartScreen
 може попередити: «Докладніше» → «Усе одно запустити». Драйвер не потрібен (стандартний USB CDC).
 
 **Linux (x86-64)**: розпакуйте архів і запустіть:
 
 ```sh
-chmod +x OpenScope-USB-PC
-./OpenScope-USB-PC
+chmod +x 2C23T-Control
+./2C23T-Control
 ```
 
 Якщо порт не відкривається через права: `sudo usermod -aG dialout $USER`, потім вийти із сеансу й
@@ -64,7 +67,7 @@ python openscope_gui.py
 ## Куди пише файли
 
 Журнали (`журнали/`), свої рецепти (`presets/`) і `openscope_link.log` лягають поруч із файлом програми. Якщо туди
-писати не можна, то в `%LOCALAPPDATA%\OpenScope-USB-PC` (Windows) або `~/.local/share/OpenScope-USB-PC` (Linux).
+писати не можна, то в `%LOCALAPPDATA%\2C23T-Control` (Windows) або `~/.local/share/2C23T-Control` (Linux).
 Налаштування вікна — у стандартному місці ОС (реєстр Windows, `~/.config/OpenScope` у Linux).
 
 ## Скрипти

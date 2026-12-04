@@ -1,6 +1,9 @@
-# OpenScope-USB-PC — desktop client
+# 2C23T Control — desktop client
 
 Українською: [README-PC.uk.md](README-PC.uk.md).
+
+Version **0.9.0**. The client has its own version numbers, unrelated to firmware versions. The early builds
+`pc-v2026.12.4` and `pc-v2026.12.5` are the same program under its old name, OpenScope-USB-PC.
 
 Desktop client for the **FNIRSI 2C23T HW V0.4** running firmware from the
 [OpenScope-2C23T-ua](https://github.com/invanberin/OpenScope-2C23T-ua) fork: u17 (branch `hw-v0.4`) or u2.0
@@ -32,14 +35,14 @@ Please report what you find:
 
 ## Running
 
-**Windows 10/11**: unzip and run `OpenScope-USB-PC.exe`. It is not code-signed, so SmartScreen may warn:
+**Windows 10/11**: unzip and run `2C23T-Control.exe`. It is not code-signed, so SmartScreen may warn:
 "More info" → "Run anyway". No driver is needed (standard USB CDC).
 
 **Linux (x86-64)**: unpack and run:
 
 ```sh
-chmod +x OpenScope-USB-PC
-./OpenScope-USB-PC
+chmod +x 2C23T-Control
+./2C23T-Control
 ```
 
 If the port cannot be opened because of permissions: `sudo usermod -aG dialout $USER`, then log out and in.
@@ -64,7 +67,7 @@ Windows the second one will not connect, on Linux the replies get mixed up. Clos
 ## Where files go
 
 Logs (`журнали/`), your own recipes (`presets/`) and `openscope_link.log` go next to the program file. If that
-folder is not writable: `%LOCALAPPDATA%\OpenScope-USB-PC` (Windows) or `~/.local/share/OpenScope-USB-PC`
+folder is not writable: `%LOCALAPPDATA%\2C23T-Control` (Windows) or `~/.local/share/2C23T-Control`
 (Linux). Window settings are stored where the OS keeps them (Windows registry, `~/.config/OpenScope` on Linux).
 
 ## Scripts

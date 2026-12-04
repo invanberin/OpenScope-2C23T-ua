@@ -1,6 +1,6 @@
 # -*- mode: python -*-
-# Збірка програми для ПК одним файлом: pyinstaller --noconfirm OpenScope-USB-PC.spec
-# Результат: dist/OpenScope-USB-PC (Linux) або dist/OpenScope-USB-PC.exe (Windows).
+# Збірка програми для ПК одним файлом: pyinstaller --noconfirm 2C23T-Control.spec
+# Результат: dist/2C23T-Control (Linux) або dist/2C23T-Control.exe (Windows).
 import sys
 
 a = Analysis(
@@ -15,7 +15,7 @@ a = Analysis(
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
-    name="OpenScope-USB-PC",
+    name="2C23T-Control",
     console=False,
     upx=False,
     strip=sys.platform.startswith("linux"),

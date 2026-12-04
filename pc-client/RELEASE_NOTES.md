@@ -1,4 +1,9 @@
-Desktop client for FNIRSI 2C23T HW V0.4 with firmware u17 or u2.0 of this fork. Українською — нижче.
+**2C23T Control 0.9.0** — desktop client for FNIRSI 2C23T HW V0.4. Українською — нижче.
+
+Works with firmware u17 or u2.0 of this fork, and in a limited mode with plain upstream firmware v2026.12.4.
+The client now has its own name and version numbers, unrelated to firmware versions. The earlier builds
+`pc-v2026.12.4` and `pc-v2026.12.5` are the same program under its old name, OpenScope-USB-PC; 0.9.0 has the
+same features as `pc-v2026.12.5`.
 
 > **Pre-release, not tested on a device in this packaged form.** The main tabs worked with firmware u10–u16;
 > use with u2.0, cursors, spectrum, decoders, the arbitrary waveform editor and the limited mode with upstream
@@ -7,23 +12,30 @@ Desktop client for FNIRSI 2C23T HW V0.4 with firmware u17 or u2.0 of this fork. 
 
 | File | System |
 |---|---|
-| `OpenScope-USB-PC-*-windows-x64.zip` | Windows 10/11, 64-bit. Unsigned: SmartScreen may warn ("More info" → "Run anyway") |
-| `OpenScope-USB-PC-*-linux-x86_64.tar.gz` | Linux x86-64 (built on Ubuntu 22.04; `chmod +x`, may need `libxcb-cursor0`) |
+| `2C23T-Control-*-windows-x64.zip` | Windows 10/11, 64-bit. Unsigned: SmartScreen may warn ("More info" → "Run anyway") |
+| `2C23T-Control-*-linux-x86_64.tar.gz` | Linux x86-64 (built on Ubuntu 22.04; `chmod +x`, may need `libxcb-cursor0`) |
 
 Check the download: `sha256sum -c SHA256SUMS`. Details: `README-PC.md` inside the archive.
 
-New in 2026.12.5: a **limited mode for plain upstream firmware** (v2026.12.4 without the fork's changes). The
-client detects it by itself in about 3 s and offers the multimeter, generator, virtual keys and a 300-point
-scope with timebase and V/div steps; the device follows the open tab's mode. The full buffer, scope settings,
-recipes, screen mirror and log need the fork's firmware. Tested only against a simulator.
+Features: full 2048-point scope buffer, cursors, spectrum (FFT), UART / I2C / SPI decoders, CSV / PNG /
+PulseView export, measurement recipes, multimeter with graph and CSV log, generator with an arbitrary waveform
+editor, screen mirror with virtual keys, device log.
 
-New in 2026.12.4, since the earlier source-only client: support for firmware u2.0 (USB IDs, settings layout, upstream
-telemetry on the same port is skipped), scope cursors, spectrum (FFT), UART / I2C / SPI decoders, arbitrary
-waveform editor for the generator.
+With plain upstream firmware (no fork changes) the client detects it in about 3 s and offers the multimeter,
+generator, virtual keys and a 300-point scope with timebase and V/div steps; the device follows the open
+tab's mode. Tested only against a simulator.
+
+If you used an earlier build: window settings are kept. When the folder next to the program is not writable,
+logs and recipes now go to `2C23T-Control` instead of `OpenScope-USB-PC` in the user data folder.
 
 ---
 
-Програма для ПК для FNIRSI 2C23T HW V0.4 з прошивкою u17 або u2.0 цього форку.
+**2C23T Control 0.9.0** — програма для ПК для FNIRSI 2C23T HW V0.4.
+
+Працює з прошивкою u17 або u2.0 цього форку, а з чистою прошивкою upstream v2026.12.4 — в обмеженому режимі.
+Тепер програма має власну назву й нумерацію версій, не пов'язану з версіями прошивки. Попередні збірки
+`pc-v2026.12.4` і `pc-v2026.12.5` — це та сама програма під старою назвою OpenScope-USB-PC; можливості 0.9.0 такі
+самі, як у `pc-v2026.12.5`.
 
 > **Попередній випуск, у зібраному вигляді на приладі не перевірено.** Основні вкладки працювали з прошивками
 > u10–u16; робота з u2.0, курсори, спектр, декодери, редактор довільної форми й обмежений режим з прошивкою
@@ -32,16 +44,18 @@ waveform editor for the generator.
 
 | Файл | Система |
 |---|---|
-| `OpenScope-USB-PC-*-windows-x64.zip` | Windows 10/11, 64 біти. Не підписана: SmartScreen може попередити («Докладніше» → «Усе одно запустити») |
-| `OpenScope-USB-PC-*-linux-x86_64.tar.gz` | Linux x86-64 (зібрано на Ubuntu 22.04; `chmod +x`, може знадобитися `libxcb-cursor0`) |
+| `2C23T-Control-*-windows-x64.zip` | Windows 10/11, 64 біти. Не підписана: SmartScreen може попередити («Докладніше» → «Усе одно запустити») |
+| `2C23T-Control-*-linux-x86_64.tar.gz` | Linux x86-64 (зібрано на Ubuntu 22.04; `chmod +x`, може знадобитися `libxcb-cursor0`) |
 
 Перевірка завантаження: `sha256sum -c SHA256SUMS`. Подробиці — `README-PC.uk.md` в архіві.
 
-Нове у 2026.12.5: **обмежений режим для чистої прошивки upstream** (v2026.12.4 без змін форку). Програма сама
-розпізнає її приблизно за 3 с і дає мультиметр, генератор, віртуальні кнопки та осцилограф на 300 точок із
-кроками розгортки й В/под; прилад перемикається в режим відкритої вкладки. Повний буфер, налаштування
-осцилографа, рецепти, дзеркало екрана й журнал потребують прошивки форку. Перевірено лише на симуляторі.
+Можливості: повний буфер осцилографа 2048 точок, курсори, спектр (FFT), декодери UART / I2C / SPI, експорт CSV /
+PNG / PulseView, рецепти вимірювань, мультиметр із графіком і записом у CSV, генератор із редактором довільної
+форми, дзеркало екрана з віртуальними кнопками, журнал приладу.
 
-Нове у 2026.12.4 порівняно з попередньою програмою (лише вихідники): підтримка прошивки u2.0 (USB ID, розкладка налаштувань,
-пропуск телеметрії upstream на тому самому порті), курсори осцилографа, спектр (FFT), декодери UART / I2C / SPI,
-редактор довільної форми для генератора.
+З чистою прошивкою upstream (без змін форку) програма сама розпізнає її приблизно за 3 с і дає мультиметр,
+генератор, віртуальні кнопки та осцилограф на 300 точок із кроками розгортки й В/под; прилад перемикається в
+режим відкритої вкладки. Перевірено лише на симуляторі.
+
+Якщо ви користувалися попередньою збіркою: налаштування вікна збережуться. Якщо в папку поруч із програмою писати
+не можна, журнали й рецепти тепер ідуть у `2C23T-Control` замість `OpenScope-USB-PC` у папці даних користувача.

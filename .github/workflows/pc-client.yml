@@ -42,13 +42,13 @@ jobs:
       - name: Build
         env:
           PYTHONUTF8: "1"
-        run: pyinstaller --noconfirm OpenScope-USB-PC.spec
+        run: pyinstaller --noconfirm 2C23T-Control.spec
       - name: Package
         run: |
           VER=$(python -c "import paths; print(paths.APP_VERSION)")
-          PKG=OpenScope-USB-PC-$VER-${{ matrix.name }}
+          PKG=2C23T-Control-$VER-${{ matrix.name }}
           mkdir -p "pkg/$PKG"
-          cp dist/OpenScope-USB-PC* "pkg/$PKG/"
+          cp dist/2C23T-Control* "pkg/$PKG/"
           cp README-PC.uk.md README-PC.md "pkg/$PKG/"
           cd pkg
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$PKG.zip" "$PKG" > /dev/null; else tar czf "$PKG.tar.gz" "$PKG"; fi
@@ -77,4 +77,4 @@ jobs:
         run: |
           cd out && sha256sum * > SHA256SUMS && cd ..
           gh release create "$GITHUB_REF_NAME" out/* --draft --prerelease \
-            --title "PC client ${GITHUB_REF_NAME#pc-v}" --notes-file pc-client/RELEASE_NOTES.md
+            --title "2C23T Control ${GITHUB_REF_NAME#pc-v}" --notes-file pc-client/RELEASE_NOTES.md

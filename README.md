@@ -7,6 +7,17 @@ and the desktop client) on top of upstream release **v2026.12.4**. The older for
 
 Українською: [README.uk.md](README.uk.md).
 
+## Latest versions
+
+| What | Version | Download | On a device |
+|---|---|---|---|
+| Firmware, newest | **u2.0** (branch `u2.0`, on upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0) | not tested |
+| Firmware, last tested | **u16** (branch `hw-v0.4`, on upstream `7dcf996`) | [v2026.10.1-u16](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u16) | tested |
+| Firmware | u17 (branch `hw-v0.4`) | [v2026.10.1-u17](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u17) | not tested |
+| Desktop client | **2C23T Control 0.9.0** (Windows, Linux) | [pc-v0.9.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.9.0) | not tested in this packaged form |
+
+All releases: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases).
+
 > ## ⚠ Not tested on a real device
 > As of 2026-12-04 **nothing in this branch has been run on an instrument.** The host tests and the
 > firmware builds pass; the instrument itself has not been flashed with it. Use it only if you are ready to
@@ -27,9 +38,9 @@ and the desktop client) on top of upstream release **v2026.12.4**. The older for
 | PC protocol | The fork's text protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)) next to upstream's own CDC commands | not tested |
 | Diagnostics | Device event log (`LOG?`), loop and clock timing (`DIAG?`) | not tested |
 | Calibration | `CAL:ZERO` over COM starts upstream's baseline calibration (same as a long `AUTO`) | not tested |
-| PC client | [`pc-client/`](pc-client): works with u17 and u2.0; scope cursors, spectrum (FFT), UART / I2C / SPI decoders, arbitrary waveform editor (draw or pick a shape, write the CSV to the device's disk) | simulator and synthetic signals only |
+| PC client | [`pc-client/`](pc-client), **2C23T Control**: works with u17 and u2.0; scope cursors, spectrum (FFT), UART / I2C / SPI decoders, arbitrary waveform editor (draw or pick a shape, write the CSV to the device's disk) | simulator and synthetic signals only |
 
-Desktop client for Windows and Linux without installing Python: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases) (tags `pc-v*`), description in
+Desktop client **2C23T Control** for Windows and Linux without installing Python: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases) (tags `pc-v*`), description in
 [pc-client/README-PC.md](pc-client/README-PC.md).
 
 Prebuilt files with SHA256 and flashing steps (u2.0, plus u16 and u17 from `hw-v0.4`): [prebuilt/](prebuilt/README.md).
