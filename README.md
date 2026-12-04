@@ -6,6 +6,10 @@ hardware revision **V0.4**, a Ukrainian user interface and a desktop client.
 
 Українською: [README.uk.md](README.uk.md).
 
+> **New: branch [`u2.0`](https://github.com/invanberin/OpenScope-2C23T-ua/tree/u2.0)** — the fork's additions
+> moved onto upstream release v2026.12.4, plus scope cursors, FFT and UART / I2C / SPI decoders in the desktop
+> client. **Not tested on a device yet**; test plan and how to report: [docs/TESTING.md on u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md).
+
 > ## ⚠ Warning
 > Flashing custom firmware can leave the instrument unusable. This software comes with **no warranty**
 > (see [LICENSE.md](LICENSE.md), GPL-3.0). You flash it at your own risk.

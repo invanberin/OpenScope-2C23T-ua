@@ -189,4 +189,5 @@ Include:
 - logs: the file from `pc-client/журнали/прилад-*.log` (or `LOG?` output) and `DIAG?` output;
 - a photo or screenshot if useful (PNG button on the "Екран і кнопки" tab).
 
-There is a template in GitHub Issues ("Bug report"). Review logs for personal data before posting.
+GitHub Issues has two templates: "Bug report" for a failure and "Test report" for the result of tests from
+the map above (successes are useful too). Review logs for personal data before posting.

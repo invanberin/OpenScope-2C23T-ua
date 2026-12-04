@@ -6,6 +6,10 @@
 
 English: [README.md](README.md).
 
+> **Нове: гілка [`u2.0`](https://github.com/invanberin/OpenScope-2C23T-ua/tree/u2.0)** — доповнення форку
+> перенесено на реліз upstream v2026.12.4, а в програмі для ПК з'явилися курсори, FFT і декодери UART / I2C / SPI.
+> **На приладі ще не перевірено**; план тестів і як повідомити: [docs/TESTING.uk.md у u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.uk.md).
+
 > ## ⚠ Попередження
 > Прошивка сторонньої прошивки може зробити прилад непрацездатним. Програма постачається **без жодних
 > гарантій** (див. [LICENSE.md](LICENSE.md), GPL-3.0). Ви прошиваєте на власний ризик.
