@@ -8,3 +8,7 @@ presets/*.json
 !presets/бібліотека.json
 # optional local fonts
 fonts/
+# PyInstaller
+build/
+dist/
+pkg/

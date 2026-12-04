@@ -1,0 +1,70 @@
+# OpenScope-USB-PC — desktop client
+
+Українською: [README-PC.uk.md](README-PC.uk.md).
+
+Desktop client for the **FNIRSI 2C23T HW V0.4** running firmware from the
+[OpenScope-2C23T-ua](https://github.com/invanberin/OpenScope-2C23T-ua) fork: u17 (branch `hw-v0.4`) or u2.0
+(branch `u2.0`). It does **not** work with the stock firmware or with upstream firmware without the fork's
+changes: it needs the fork's text protocol.
+
+## Features
+
+- **Scope**: the full 2048-point buffer, time and voltage cursors, spectrum (FFT, windows, averaging),
+  UART / I2C / SPI decoders, CSV, PNG and PulseView `.sr` export.
+- **Measurement recipes**: ready-made scope setups for common tasks.
+- **Multimeter**: reading, graph, CSV logging.
+- **Generator**: waveform, frequency, amplitude, duty cycle; **arbitrary waveform editor** (draw with the
+  mouse, ready-made shapes, write the CSV to the device's disk).
+- **Screen and keys**: mirror of the device's screen, virtual keys, PNG snapshot.
+- **Log**: device events (keys, modes, USB, calibration).
+
+## Tested on a device
+
+The main tabs (scope, multimeter, generator, mirror, log) worked with firmware u10–u16. **Not tested on a
+device**: use with u2.0, cursors, spectrum, decoders, the arbitrary waveform editor, these packaged builds.
+Please report what you find:
+[how to report](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md#how-to-report).
+
+## Running
+
+**Windows 10/11**: unzip and run `OpenScope-USB-PC.exe`. It is not code-signed, so SmartScreen may warn:
+"More info" → "Run anyway". No driver is needed (standard USB CDC).
+
+**Linux (x86-64)**: unpack and run:
+
+```sh
+chmod +x OpenScope-USB-PC
+./OpenScope-USB-PC
+```
+
+If the port cannot be opened because of permissions: `sudo usermod -aG dialout $USER`, then log out and in.
+If it fails to start with an `xcb` error: `sudo apt install libxcb-cursor0`.
+
+**From source** (any OS with Python 3.10+):
+
+```sh
+pip install -r requirements.txt   # PyQt6, pyserial; numpy is optional and speeds up the FFT
+python openscope_gui.py
+```
+
+## Connecting
+
+On the device: Settings → USB → `COM` (recommended) or `DISK+COM`. The port is found by its USB ID
+`2E3C:5722` (COM) or `2E3C:5720` (DISK+COM on u2.0). Writing a generator waveform needs the disk: `DISK+COM`
+or `DISK`.
+
+Do not open the port with this client and FNIRSI 2C23T Studio (or another upstream tool) at the same time: on
+Windows the second one will not connect, on Linux the replies get mixed up. Close one before starting the other.
+
+## Where files go
+
+Logs (`журнали/`), your own recipes (`presets/`) and `openscope_link.log` go next to the program file. If that
+folder is not writable: `%LOCALAPPDATA%\OpenScope-USB-PC` (Windows) or `~/.local/share/OpenScope-USB-PC`
+(Linux). Window settings are stored where the OS keeps them (Windows registry, `~/.config/OpenScope` on Linux).
+
+## Scripts
+
+Not part of the packaged program; run them from source: `autotest.py` (tests without probes),
+`calibrate_zero.py` (zero calibration), `probe_tests.py` (tests with probes), `scpi_demo.py`.
+
+GPL-3.0, no warranty.

@@ -1,0 +1,80 @@
+name: PC client
+
+# Builds the desktop client (pc-client/) for Linux and Windows with PyInstaller.
+# Manual run: artifacts only. Tag pc-v*: artifacts plus a draft pre-release to review and publish by hand.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["pc-v*"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04      # oldest glibc GitHub offers: the binary runs on newer distributions
+            name: linux-x86_64
+          - os: windows-latest
+            name: windows-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: pc-client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -r requirements.txt numpy pyinstaller==6.22.3
+      - name: Linux Qt runtime
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libegl1
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
+        run: |
+          for t in test_presets test_u2 test_scope_math test_bus_decode test_arb_wave; do python $t.py; done
+          if [ "$RUNNER_OS" = Linux ]; then python test_link.py; fi   # device simulator needs a pty
+      - name: Build
+        env:
+          PYTHONUTF8: "1"
+        run: pyinstaller --noconfirm OpenScope-USB-PC.spec
+      - name: Package
+        run: |
+          VER=$(python -c "import paths; print(paths.APP_VERSION)")
+          PKG=OpenScope-USB-PC-$VER-${{ matrix.name }}
+          mkdir -p "pkg/$PKG"
+          cp dist/OpenScope-USB-PC* "pkg/$PKG/"
+          cp README-PC.uk.md README-PC.md "pkg/$PKG/"
+          cd pkg
+          if [ "$RUNNER_OS" = Windows ]; then 7z a "$PKG.zip" "$PKG" > /dev/null; else tar czf "$PKG.tar.gz" "$PKG"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-client-${{ matrix.name }}
+          path: |
+            pc-client/pkg/*.zip
+            pc-client/pkg/*.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/pc-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Draft pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out && sha256sum * > SHA256SUMS && cd ..
+          gh release create "$GITHUB_REF_NAME" out/* --draft --prerelease \
+            --title "PC client ${GITHUB_REF_NAME#pc-v}" --notes-file pc-client/RELEASE_NOTES.md

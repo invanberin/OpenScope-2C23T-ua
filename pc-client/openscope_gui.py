@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
 import arb_editor
 import bus_decode as BD
 import openscope_link as link
+import paths
 import presets as recipes
 import scope_math as SM
 import theme as T
@@ -118,8 +119,7 @@ class Worker(QThread):
     @staticmethod
     def log(text):
         try:
-            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "openscope_link.log"),
-                      "a", encoding="utf-8") as f:
+            with open(paths.LINK_LOG, "a", encoding="utf-8") as f:
                 f.write("%s  %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), text))
         except OSError:
             pass
@@ -1149,7 +1149,7 @@ class Main(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("OpenScope 2C23T")
+        self.setWindowTitle("OpenScope 2C23T - програма для ПК %s" % paths.APP_VERSION)
         self.worker = None
         self.last_edit = 0.0
         self.cfg_cache = None
@@ -2661,7 +2661,7 @@ class Main(QMainWindow):
         self.worker.submit(lambda dev, a=args: dev.set_gen(*a))
 
     # ------------------------------------------------------------- log tab
-    LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "журнали")
+    LOG_DIR = paths.LOG_DIR
     LOG_TAGS = {1: ("СТАРТ", T.GOOD), 2: ("КНОПКИ", T.FAINT), 3: ("КНОПКИ", T.MUTED), 4: ("КНОПКА", T.MODE["scope"]),
                 5: ("З ПК", T.MODE["scope"]), 6: ("ЦИКЛ", T.BAD), 7: ("РЕЖИМ", T.CH[1]), 8: ("МЕНЮ", T.MODE["recipes"]),
                 9: ("USB", T.MUTED), 10: ("УСЕРЕДН.", T.CH[0]), 11: ("ГЕНЕР.", T.MODE["gen"]),

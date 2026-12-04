@@ -49,3 +49,32 @@ try:
 finally:
     list_ports.comports = real
 print("u2.0 client test OK")
+
+# u2.0: телеметрія upstream, що накопичилась у приладі при закритому порті (~4 КБ «$DMM,...»),
+# не заважає підключенню і відповідям.
+class FakeSerial:
+    def __init__(self, lines):
+        self.lines = [l.encode() for l in lines]
+        self.sent = []
+
+    def readline(self):
+        return self.lines.pop(0) if self.lines else b""
+
+    def write(self, data):
+        self.sent.append(data)
+
+
+junk = ["$DMM,DCV,%d.000,V,OK\r\n" % i for i in range(180)] + ["$MODE,DMM\r\n"]
+d = L.Device.__new__(L.Device)
+d.ser = FakeSerial(junk + ["F2C23T,OpenScope-USB-2,v2026.12.4-u2.0\n", "$DMM,DCV,1.000,V,OK\r\n",
+                           "VER,v2026.12.4-u2.0\n"])
+assert d.idn().startswith("F2C23T,") and d.ser.sent == [b"*IDN?\n"]
+assert d.version() == "v2026.12.4-u2.0"
+d.ser = FakeSerial(["$DMM,DCV,1,V,OK\n"] * 700)
+try:
+    d.command("STATE?")
+    raise AssertionError
+except L.LinkError as e:
+    assert "telemetry" in str(e)
+L.set_firmware("v2026.10.1-u17")
+print("u2.0 telemetry skip OK")

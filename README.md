@@ -29,6 +29,9 @@ and the desktop client) on top of upstream release **v2026.12.4**. The older for
 | Calibration | `CAL:ZERO` over COM starts upstream's baseline calibration (same as a long `AUTO`) | not tested |
 | PC client | [`pc-client/`](pc-client): works with u17 and u2.0; scope cursors, spectrum (FFT), UART / I2C / SPI decoders, arbitrary waveform editor (draw or pick a shape, write the CSV to the device's disk) | simulator and synthetic signals only |
 
+Desktop client for Windows and Linux without installing Python: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases) (tags `pc-v*`), description in
+[pc-client/README-PC.md](pc-client/README-PC.md).
+
 Prebuilt files with SHA256 and flashing steps (u2.0, plus u16 and u17 from `hw-v0.4`): [prebuilt/](prebuilt/README.md).
 
 Building: `tools/build_hw4.sh` (zig 0.13.0) or upstream's `make release`. Tests: [docs/TESTING.md](docs/TESTING.md).

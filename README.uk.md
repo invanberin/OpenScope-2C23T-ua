@@ -51,7 +51,8 @@ English: [README.md](README.md).
 - Прошивка: `tools/build_hw4.sh` (zig 0.13.0, `pip install ziglang==0.13.0`) або `make release` з upstream.
 - Тести й план перевірки на приладі: [docs/TESTING.uk.md](docs/TESTING.uk.md).
 - Протокол COM: [docs/PROTOCOL.md](docs/PROTOCOL.md).
-- Програма для ПК: `cd pc-client && python openscope_gui.py` (потрібні `PyQt6`, `pyserial`; `numpy` — за
+- Програма для ПК без встановлення Python (Windows, Linux): [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases) (теги `pc-v*`), опис —
+  [pc-client/README-PC.uk.md](pc-client/README-PC.uk.md). З вихідників: `cd pc-client && python openscope_gui.py` (потрібні `PyQt6`, `pyserial`; `numpy` — за
   бажанням, пришвидшує FFT).
 
 ## Ліцензія

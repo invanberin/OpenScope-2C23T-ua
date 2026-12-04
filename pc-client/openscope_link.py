@@ -42,11 +42,20 @@ class Device:
         finally:
             self.ser.close()
 
+    TELEMETRY_SKIP = 600    # u2.0: up to 4 KB of upstream "$..." lines queued while the port was closed
+
     def _line(self):
-        raw = self.ser.readline()
-        if not raw.endswith(b"\n"):
-            raise LinkError("timeout waiting for the device")
-        return raw[:-1].decode("ascii", "replace").rstrip("\r")
+        # Firmware u2.0 also carries upstream's unsolicited telemetry ("$DMM,...", "$MODE,...").
+        # Our first command mutes it, but lines already queued in the device still arrive; no reply
+        # of this protocol starts with "$", so such lines are skipped.
+        for _ in range(self.TELEMETRY_SKIP):
+            raw = self.ser.readline()
+            if not raw.endswith(b"\n"):
+                raise LinkError("timeout waiting for the device")
+            line = raw[:-1].decode("ascii", "replace").rstrip("\r")
+            if not line.startswith("$"):
+                return line
+        raise LinkError("only upstream telemetry from the device")
 
     def _send(self, text):
         self.ser.write(text.encode("ascii") + b"\n")

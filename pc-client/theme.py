@@ -60,7 +60,8 @@ _SANS_CHOICES = ["Inter", "Segoe UI", "DejaVu Sans", "Liberation Sans"]
 def setup_fonts():
     """Завантажує шрифти з папки fonts/ (якщо є) і вибирає найкращі доступні. Викликати після QApplication."""
     global MONO, SANS
-    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+    import paths
+    here = paths.FONT_DIR
     for path in glob.glob(os.path.join(here, "*.ttf")) + glob.glob(os.path.join(here, "*.otf")):
         QFontDatabase.addApplicationFont(path)
     have = set(QFontDatabase.families())

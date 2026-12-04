@@ -17,8 +17,9 @@ import math
 import os
 
 import openscope_link as L
+import paths
 
-PRESET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "presets")
+PRESET_DIR = paths.ensure_presets()
 LIBRARY = os.path.join(PRESET_DIR, "бібліотека.json")
 
 DIVS_X = 12            # поділок по горизонталі

@@ -70,6 +70,7 @@ decoders, any board with UART / I2C / SPI (Arduino, a USB-UART adapter, an I2C s
 | P10 | SPI decoder: SCK → CH1, MOSI → CH2 | bytes as the board's program sends | not tested |
 | P11 | Same client with firmware u17 (branch hw-v0.4) | works as before | not tested |
 | P12 | USB DISK or DISK+COM; Generator tab → "Редактор довільної форми…": Кардіограма, write as `CARDIO`; on the device Generator → ARBITRARY, pick `CARDIO`, look at the output on CH1 | the disk is found by itself; the device lists the file; the scope shows the drawn shape at the set frequency | not tested |
+| P13 | Packaged client from Releases on Windows 10/11 and on Linux: start, connect, Log tab, close | starts without Python; logs and recipes next to the program file | not tested |
 
 ## 3. Known limits
 
