@@ -55,6 +55,17 @@ static uint8_t g_buzzer_volume = 50;
 static volatile uint8_t g_dmm_beep_irq_armed;
 static volatile uint8_t g_dmm_beep_irq_full;
 static volatile uint8_t g_dmm_beep_edge_seen;
+static volatile uint32_t g_dmm_beep_edges;        // all falling edges of the DMM IC beep output
+static volatile uint32_t g_dmm_beep_last_cycles;  // DWT cycle count of the last edge (IRQ-safe)
+
+// Beep output of the DMM IC (active low; a square wave while the leads are shorted). Older boards use
+// PC7; on HW V0.4 PC0..PC7 are the FPGA bus and the signal is on PC9 (stock firmware 2.1.0 sets up
+// EXTI9 on port C, falling edge, EXTI9_5 IRQ).
+#if HW_TARGET_HW40
+#define DMM_BEEP_LINE 9u
+#else
+#define DMM_BEEP_LINE 7u
+#endif
 static volatile uint8_t g_power_off_requested;
 
 #if !HW_TARGET_HW40
@@ -394,19 +405,18 @@ void board_buzzer_init(void) {
     gpio_config_mask(GPIOA_BASE, 1u << 0, 0x1); // PA0 backlight stays off until display is ready
     gpio_clear(GPIOA_BASE, 1u << 0);
     gpio_config_mask(GPIOA_BASE, 1u << 1, 0xBu); // TMR5 CH2, AF push-pull
-#if !HW_TARGET_HW40
-    gpio_config_mask(GPIOC_BASE, 1u << 7, 0x8u); // DMM beep request, active low
-    gpio_set(GPIOC_BASE, 1u << 7);
-    AFIO_EXTICR2 = (AFIO_EXTICR2 & ~(0xFu << 12)) | (0x2u << 12); // EXTI7 = port C
-    EXTI_PR = 1u << 7;
-    EXTI_FTSR |= 1u << 7;
-    EXTI_RTSR &= ~(1u << 7);
-    EXTI_IMR |= 1u << 7;
-    REG32(NVIC_ISER0) = 1u << 23; // EXTI9_5 IRQ
+    gpio_config_mask(GPIOC_BASE, 1u << DMM_BEEP_LINE, 0x8u); // DMM beep request, active low, pull-up
+    gpio_set(GPIOC_BASE, 1u << DMM_BEEP_LINE);
+#if HW_TARGET_HW40
+    AFIO_EXTICR3 = (AFIO_EXTICR3 & ~(0xFu << 4)) | (0x2u << 4); // EXTI9 = port C
 #else
-    EXTI_IMR &= ~(1u << 7);
-    EXTI_PR = 1u << 7;
+    AFIO_EXTICR2 = (AFIO_EXTICR2 & ~(0xFu << 12)) | (0x2u << 12); // EXTI7 = port C
 #endif
+    EXTI_PR = 1u << DMM_BEEP_LINE;
+    EXTI_FTSR |= 1u << DMM_BEEP_LINE;
+    EXTI_RTSR &= ~(1u << DMM_BEEP_LINE);
+    EXTI_IMR |= 1u << DMM_BEEP_LINE;
+    REG32(NVIC_ISER0) = 1u << 23; // EXTI9_5 IRQ
 
     TMR_CTRL1(TMR5_BASE) = 0;
     TMR_CCEN(TMR5_BASE) = 0;
@@ -468,7 +478,6 @@ void board_buzzer_set_volume(uint8_t percent) {
     }
 }
 
-#if !HW_TARGET_HW40
 static void board_buzzer_start_from_irq(void) {
     uint8_t percent = g_dmm_beep_irq_full ? 100u : g_buzzer_volume;
     if (!percent) {
@@ -482,14 +491,23 @@ static void board_buzzer_start_from_irq(void) {
     TMR_CCEN(TMR5_BASE) |= 1u << 4;
     tmr5_update_counter();
 }
-#endif
 
 uint8_t board_dmm_beep_active(void) {
-#if HW_TARGET_HW40
-    return 0;
-#else
-    return gpio_read(GPIOC_BASE, 1u << 7) ? 0u : 1u;
-#endif
+    return gpio_read(GPIOC_BASE, 1u << DMM_BEEP_LINE) ? 0u : 1u;
+}
+
+uint32_t board_dmm_beep_edges(void) {
+    return g_dmm_beep_edges;
+}
+
+// Main loop only: converts the edge's cycle stamp to board_millis() time.
+uint32_t board_dmm_beep_last_ms(void) {
+    uint32_t per_ms = elapsed_clock.cycles_per_ms;
+    uint32_t now = board_millis();
+    if (!per_ms) {
+        return now;
+    }
+    return now - (uint32_t)(REG32(0xE0001004u) - g_dmm_beep_last_cycles) / per_ms;
 }
 
 uint8_t board_dmm_beep_edge_seen(void) {
@@ -514,21 +532,17 @@ void board_dmm_beep_irq_force_full(uint8_t enabled) {
 }
 
 void EXTI9_5_IRQHandler(void) {
-#if !HW_TARGET_HW40
-    if (EXTI_PR & (1u << 7)) {
-        EXTI_PR = 1u << 7;
-        if (!gpio_read(GPIOC_BASE, 1u << 7)) {
+    if (EXTI_PR & (1u << DMM_BEEP_LINE)) {
+        EXTI_PR = 1u << DMM_BEEP_LINE;
+        if (!gpio_read(GPIOC_BASE, 1u << DMM_BEEP_LINE)) {
             g_dmm_beep_edge_seen = 1;
+            g_dmm_beep_edges++;
+            g_dmm_beep_last_cycles = REG32(0xE0001004u); // DWT.CYCCNT; board_millis() is not IRQ-safe
             if (g_dmm_beep_irq_armed) {
                 board_buzzer_start_from_irq();
             }
         }
     }
-#else
-    if (EXTI_PR & (1u << 7)) {
-        EXTI_PR = 1u << 7;
-    }
-#endif
 }
 
 static uint16_t battery_adc_read_raw(void) {

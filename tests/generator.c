@@ -708,7 +708,7 @@ static void test_remote_mode_change_repaints(void) {
     assert(!full_scene_clear);
 
     ui_set_dmm_mode(DMM_MODE_CONT);
-    assert(ui.dmm_mode == DMM_MODE_DIODE);
+    assert(ui.dmm_mode == DMM_MODE_CONT); // fork: CONT is its own mode, not folded into DIODE
     unsigned mode_calls = dmm_set_mode_calls;
     ui_set_dmm_mode(DMM_MODE_CONT);
     assert(dmm_set_mode_calls == mode_calls);

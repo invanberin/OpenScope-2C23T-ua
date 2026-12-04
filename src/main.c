@@ -13,15 +13,124 @@
 
 #include <stdint.h>
 
-static uint16_t diode_beep_hold_ms;
 static uint16_t live_beep_hold_ms;
 static uint16_t live_beep_phase_ms;
 static uint16_t ui_beep_ms;
 static uint8_t diode_beep_ready;
 static uint8_t diode_beep_was_enabled;
+// Continuity/diode latency log (DLOG_DMM) and the single beep state of u17.
+static uint32_t dmm_frame_ms;
+static uint32_t dmm_burst_ms;
+static uint32_t dmm_burst_edge_ms;
+static uint32_t dmm_burst_edges;
+static uint32_t dmm_edges_seen;
+static uint8_t dmm_burst_active;
+static uint8_t dmm_contact_was;
+static uint8_t contact_beep_src;       // 0 silent, DMM_BEEP_SRC_PC9 or DMM_BEEP_SRC_FRAME
+static uint8_t pc9_alive;              // the IC beep output pulsed at least once since the mode was entered
+static uint32_t pc9_edges_base;
+static uint32_t pc9_last_ms;
+static uint32_t contact_beep_start_ms;
+static uint32_t contact_beep_end_ms;
 
 enum {
-    DIODE_BEEP_HOLD_MS = 30,
+    DMM_BURST_GAP_MS = 150,
+    // In continuity the IC does not hold its beep output: it sends ~110 ms bursts with gaps of 340 ms or
+    // more (u16 device log, 2026-10-25). Silence shorter than this is the same beep, not a new one.
+    DMM_BEEP_BRIDGE_MS = 450,
+    DMM_BEEP_SRC_PC9 = 1,
+    DMM_BEEP_SRC_FRAME = 2,
+};
+
+static uint32_t clamp16(uint32_t v) {
+    return v > 0xFFFFu ? 0xFFFFu : v;
+}
+
+// Bursts of the IC beep output (PC9): start, end, pulse count. Main loop only.
+static void dmm_beep_edges_log(void) {
+    uint32_t now = board_millis();
+    uint32_t edges = board_dmm_beep_edges();
+
+    if (edges != dmm_edges_seen) {
+        uint32_t last = board_dmm_beep_last_ms();
+        if (!dmm_burst_active) {
+            dmm_burst_active = 1;
+            dmm_burst_ms = last;
+            dmm_burst_edges = 0;
+            dlog(DLOG_DMM, (1u << 20) | clamp16(last - dmm_frame_ms));
+        }
+        dmm_burst_edges += edges - dmm_edges_seen;
+        dmm_burst_edge_ms = last;
+        dmm_edges_seen = edges;
+    } else if (dmm_burst_active && now - dmm_burst_edge_ms > DMM_BURST_GAP_MS) {
+        dmm_burst_active = 0;
+        dlog(DLOG_DMM, (4u << 20) | clamp16(dmm_burst_edge_ms - dmm_burst_ms));
+        dlog(DLOG_DMM, (5u << 20) | clamp16(dmm_burst_edges));
+    }
+}
+
+// Every IC frame in diode/continuity: interval and whether it shows contact.
+static void dmm_frame_log(void) {
+    uint32_t now = board_millis();
+    uint8_t contact = dmm_diode_continuity_active();
+
+    dlog(DLOG_DMM, (3u << 20) | ((uint32_t)contact << 16) | clamp16(now - dmm_frame_ms));
+    dmm_frame_ms = now;
+    if (contact && !dmm_contact_was) {
+        uint32_t since = (dmm_burst_ms && now - dmm_burst_ms < 2000u) ? now - dmm_burst_ms : 0xFFFFu;
+        dlog(DLOG_DMM, (2u << 20) | clamp16(since));
+    }
+    dmm_contact_was = contact;
+}
+
+static void contact_beep_reset(void) {
+    contact_beep_src = 0;
+    pc9_alive = 0;
+    pc9_edges_base = board_dmm_beep_edges();
+    pc9_last_ms = 0;
+}
+
+// One beep per contact. The IC beep output (PC9) leads: while its pulses keep coming with gaps no longer
+// than DMM_BEEP_BRIDGE_MS the buzzer stays on. The parsed "<= 50 ohm" frame is only a fallback when PC9
+// gave no pulse since the mode was entered; once a beep is running the other source never restarts it.
+// Start and end of each beep are logged with their source.
+static uint8_t dmm_contact_beep(uint8_t ready) {
+    uint32_t now = board_millis();
+    uint32_t edges = board_dmm_beep_edges();
+    uint8_t want = 0;
+
+    (void)board_dmm_beep_edge_seen();
+    if (edges != pc9_edges_base) {
+        pc9_edges_base = edges;
+        pc9_last_ms = board_dmm_beep_last_ms();
+        pc9_alive = 1;
+    }
+    if (board_dmm_beep_active()) {
+        pc9_last_ms = now;
+        pc9_alive = 1;
+    }
+    if (ready) {
+        if (pc9_alive) {
+            want = (uint8_t)(now - pc9_last_ms < DMM_BEEP_BRIDGE_MS);
+        } else {
+            want = dmm_diode_continuity_active();
+        }
+    }
+
+    if (want && !contact_beep_src) {
+        contact_beep_src = pc9_alive ? DMM_BEEP_SRC_PC9 : DMM_BEEP_SRC_FRAME;
+        contact_beep_start_ms = now;
+        dlog(DLOG_DMM, (6u << 20) | ((uint32_t)contact_beep_src << 16) |
+                           clamp16(contact_beep_end_ms ? now - contact_beep_end_ms : 0xFFFFu));
+    } else if (!want && contact_beep_src) {
+        contact_beep_end_ms = now;
+        dlog(DLOG_DMM, (7u << 20) | ((uint32_t)contact_beep_src << 16) | clamp16(now - contact_beep_start_ms));
+        contact_beep_src = 0;
+    }
+    return contact_beep_src ? 1u : 0u;
+}
+
+enum {
     KEY_BEEP_MS = 28,
     SETTINGS_BEEP_PREVIEW_MS = 90,
     LIVE_BEEP_HOLD_MS = 450,
@@ -55,9 +164,9 @@ static void dmm_beep_service(uint32_t elapsed_ms) {
 
     if (diode_mode && !diode_beep_was_enabled) {
         diode_beep_ready = 0;
-        diode_beep_hold_ms = 0;
         board_dmm_beep_irq_arm(0);
         (void)board_dmm_beep_edge_seen();
+        contact_beep_reset();
     } else if (!diode_mode) {
         diode_beep_ready = 0;
     }
@@ -76,34 +185,18 @@ static void dmm_beep_service(uint32_t elapsed_ms) {
     }
 
     if (diode_mode) {
+        dmm_beep_edges_log();
         board_dmm_beep_irq_force_full(1);
         if (!diode_beep_ready && dmm_reading_is_real()) {
             diode_beep_ready = 1;
             (void)board_dmm_beep_edge_seen();
         }
-        if (diode_beep_ready) {
-#if HW_TARGET_HW40
-            board_dmm_beep_irq_arm(0);
-            dmm_beep_seen = dmm_diode_continuity_active();
-#else
-            board_dmm_beep_irq_arm(1);
-            dmm_beep_seen = (uint8_t)(board_dmm_beep_active() || board_dmm_beep_edge_seen());
-#endif
-        } else {
-            board_dmm_beep_irq_arm(0);
-            (void)board_dmm_beep_edge_seen();
-            dmm_beep_seen = 0;
-        }
-        if (dmm_beep_seen) {
-            diode_beep_hold_ms = DIODE_BEEP_HOLD_MS;
-        } else if (diode_beep_hold_ms > elapsed_ms) {
-            diode_beep_hold_ms = (uint16_t)(diode_beep_hold_ms - elapsed_ms);
-        } else {
-            diode_beep_hold_ms = 0;
-        }
+        // The PC9 IRQ turns the buzzer on at once (as stock firmware does); only dmm_contact_beep turns it
+        // off, after PC9 has been quiet for DMM_BEEP_BRIDGE_MS, so the IC's bursts sound as one beep.
+        board_dmm_beep_irq_arm(diode_beep_ready);
+        buzzer_on = dmm_contact_beep(diode_beep_ready);
         live_beep_hold_ms = 0;
         live_beep_phase_ms = 0;
-        buzzer_on = diode_beep_hold_ms ? 1u : 0u;
         force_full = 1;
     } else if (live_mode) {
         board_dmm_beep_irq_force_full(0);
@@ -126,12 +219,10 @@ static void dmm_beep_service(uint32_t elapsed_ms) {
         } else {
             live_beep_phase_ms = 0;
         }
-        diode_beep_hold_ms = 0;
         buzzer_on = (live_beep_hold_ms && live_beep_phase_ms < LIVE_BEEP_ON_MS) ? 1u : 0u;
         fixed_volume = LIVE_BEEP_VOLUME_PERCENT;
     } else {
         board_dmm_beep_irq_arm(0);
-        diode_beep_hold_ms = 0;
         live_beep_hold_ms = 0;
         live_beep_phase_ms = 0;
         (void)board_dmm_beep_edge_seen();
@@ -174,6 +265,9 @@ static void dmm_beep_service(uint32_t elapsed_ms) {
 // screen and the USB telemetry must show.
 static void service_dmm(uint32_t elapsed_ms) {
     dmm_frame_result_t frame = dmm_poll();
+    if (frame != DMM_FRAME_NONE && ui_diode_beep_enabled()) {
+        dmm_frame_log();
+    }
     if (frame != DMM_FRAME_NONE) {
         if (frame == DMM_FRAME_CHANGED) dmm_beep_service(0);
         ui_dmm_measurement_updated(frame == DMM_FRAME_CHANGED);

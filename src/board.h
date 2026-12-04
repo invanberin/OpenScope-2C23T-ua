@@ -72,6 +72,8 @@ void board_buzzer_set_percent(uint8_t on, uint8_t percent);
 void board_buzzer_set_volume(uint8_t percent);
 uint8_t board_dmm_beep_active(void);
 uint8_t board_dmm_beep_edge_seen(void);
+uint32_t board_dmm_beep_edges(void);    // count of DMM IC beep-output edges (PC9 on HW V0.4)
+uint32_t board_dmm_beep_last_ms(void);  // board_millis() of the last edge
 void board_dmm_beep_irq_arm(uint8_t enabled);
 void board_dmm_beep_irq_force_full(uint8_t enabled);
 void battery_init(void);

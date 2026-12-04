@@ -569,7 +569,7 @@ static const struct {
     uint8_t modes[4];
 } dmm_groups[DMM_GROUP_COUNT] = {
     {3, {DMM_MODE_DCV, DMM_MODE_ACV, DMM_MODE_RES}},
-    {2, {DMM_MODE_DIODE, DMM_MODE_CAP}},
+    {3, {DMM_MODE_DIODE, DMM_MODE_CAP, DMM_MODE_CONT}}, // CONT: own continuity mode on the diode command
     {3, {DMM_MODE_TEMP, DMM_MODE_TEMP_F, DMM_MODE_LIVE}},
     {4, {DMM_MODE_DC_HI_CURR, DMM_MODE_DC_LO_CURR, DMM_MODE_AC_HI_CURR, DMM_MODE_AC_LO_CURR}},
 };
@@ -1008,7 +1008,6 @@ static void draw_fw_update_overlay(uint16_t bg);
 static void draw_screenshot_overlay(uint16_t bg);
 
 static uint8_t dmm_mode_group(uint8_t mode, uint8_t *choice) {
-    if (mode == DMM_MODE_CONT) mode = DMM_MODE_DIODE;
     for (uint8_t group = 0; group < DMM_GROUP_COUNT; ++group) {
         for (uint8_t i = 0; i < dmm_groups[group].count; ++i) {
             if (dmm_groups[group].modes[i] == mode) {
@@ -3197,9 +3196,7 @@ static void draw_softkeys(void) {
 }
 
 static uint8_t dmm_sanitize_mode(uint8_t mode) {
-    if (mode == DMM_MODE_CONT) {
-        return DMM_MODE_DIODE;
-    }
+    // CONT is a mode of its own (third in the DIODE / CAP / CONT group), no longer folded into DIODE.
     return mode < DMM_MODE_COUNT ? mode : DMM_MODE_AUTO;
 }
 
@@ -11072,7 +11069,8 @@ static uint32_t settings_sleep_timeout_ms(void) {
 }
 
 uint8_t ui_diode_beep_enabled(void) {
-    return ui.mode == UI_MODE_DMM && ui.overlay == UI_OVERLAY_NONE && ui.dmm_mode == DMM_MODE_DIODE;
+    return ui.mode == UI_MODE_DMM && ui.overlay == UI_OVERLAY_NONE &&
+           (ui.dmm_mode == DMM_MODE_DIODE || ui.dmm_mode == DMM_MODE_CONT);
 }
 
 uint8_t ui_live_beep_enabled(void) {

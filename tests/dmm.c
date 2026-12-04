@@ -118,9 +118,10 @@ static void test_stock_decoding(void) {
         assert(strcmp(dmm_value_text(), "12.34") == 0);
     }
 
+    // Fork: CONT (index 7) sends the diode command, like stock "Diode/On-off"; upstream sends 0x12 there.
     static const uint8_t commands[] = {
         0x14, 0x0C, 0x0D, 0x0B, 0x0E, 0x0A, 0x13,
-        0x12, 0x12, 0x15, 0x10, 0x16, 0x11,
+        0x0E, 0x12, 0x15, 0x10, 0x16, 0x11,
     };
     assert(sizeof(commands) == sizeof(dmm_mode_command));
     assert(memcmp(commands, dmm_mode_command, sizeof(commands)) == 0);
@@ -420,9 +421,13 @@ static void test_dmm_group_selection(void) {
     dmm_apply_selected_mode(DMM_MODE_AUTO);
     dmm_step_group(DMM_GROUP_CURRENT, 1);
     assert(ui.dmm_mode == DMM_MODE_DC_HI_CURR);
-    assert(dmm_sanitize_mode(DMM_MODE_CONT) == DMM_MODE_DIODE);
+    // Fork: CONT is a mode of its own, the third of the DIODE / CAP / CONT group.
+    assert(dmm_sanitize_mode(DMM_MODE_CONT) == DMM_MODE_CONT);
     dmm_apply_selected_mode(dmm_sanitize_mode(DMM_MODE_CONT));
-    assert(ui.dmm_mode == DMM_MODE_DIODE && ui_settings.dmm_mode == DMM_MODE_DIODE);
+    assert(ui.dmm_mode == DMM_MODE_CONT && ui_settings.dmm_mode == DMM_MODE_CONT);
+    assert(dmm_mode_command[DMM_MODE_CONT] == 0x0E);
+    dmm_step_group(DMM_GROUP_TEST, 1);
+    assert(ui.dmm_mode == DMM_MODE_DIODE);
 }
 
 static void test_selected_temperature_scale(void) {

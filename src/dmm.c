@@ -43,7 +43,7 @@ enum {
 
 static const uint8_t dmm_mode_command[] = {
     0x14, 0x0C, 0x0D, 0x0B, 0x0E, 0x0A, 0x13,
-    0x12, 0x12,
+    0x0E, 0x12, // CONT uses the diode command, like the stock "Diode/On-off" mode (no separate opcode)
     [DMM_MODE_DC_HI_CURR] = 0x10,
     [DMM_MODE_DC_LO_CURR] = 0x11,
     [DMM_MODE_AC_HI_CURR] = 0x15,
@@ -451,10 +451,10 @@ static uint8_t dmm_reading_compatible(const char *value, const char *unit, uint8
     if (dmm_current_mode == 1u || dmm_current_mode == 2u) {
         return unit_is_voltage(unit);
     }
-    if (dmm_current_mode == 3u || dmm_current_mode == 7u) {
+    if (dmm_current_mode == 3u) {
         return unit_is_resistance(unit);
     }
-    if (dmm_current_mode == 4u) {
+    if (dmm_current_mode == 4u || dmm_current_mode == 7u) {
         return unit_is_voltage(unit) || unit_is_resistance(unit) || !unit[0];
     }
     if (dmm_current_mode == 5u) {
@@ -945,7 +945,7 @@ uint8_t dmm_live_wire_active(void) {
 }
 
 uint8_t dmm_diode_continuity_active(void) {
-    if (dmm_current_mode != 4u || !dmm_reading_is_real() || !dmm_numeric_valid) {
+    if ((dmm_current_mode != 4u && dmm_current_mode != 7u) || !dmm_reading_is_real() || !dmm_numeric_valid) {
         return 0;
     }
     int32_t value = dmm_value_fixed;
