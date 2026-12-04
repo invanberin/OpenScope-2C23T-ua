@@ -1,5 +1,11 @@
 #define SCOPE_UI_SAFE_STUB 0
 #include "../src/ui.c"
+
+// The fork's event log (debuglog.c) is not linked into this host test.
+void dlog(uint8_t type, uint32_t data) {
+    (void)type;
+    (void)data;
+}
 #include "../src/fpga.h"
 
 #include <assert.h>

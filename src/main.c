@@ -1,9 +1,11 @@
 #include "board.h"
 #include "app_config.h"
+#include "debuglog.h"
 #include "dmm.h"
 #include "display.h"
 #include "fw_update.h"
 #include "remote.h"
+#include "usb_cdc.h"
 #include "settings.h"
 #include "siggen.h"
 #include "ui.h"
@@ -200,6 +202,10 @@ int main(void) {
     load_counter_init();
     ui_beep_ms = STARTUP_BEEP_MS;
     uint32_t last_tick = board_millis(), last_beep = last_tick;
+    uint32_t long_logged_ms = 0;
+    uint16_t long_skipped = 0;
+    uint16_t usb_seen[USB_CDC_DIAG_COUNT] = {0};
+    dlog(DLOG_BOOT, 0);
 
     while (1) {
         board_loop_mark(); // DIAG?: real main-loop pass time against USB SOF frames
@@ -207,8 +213,31 @@ int main(void) {
         uint32_t now = board_millis();
         uint32_t elapsed_ms = now - last_tick;
         last_tick = now;
+        // Event log: passes over 150 ms, at most one record per second, the rest counted in bits 12+.
+        if (elapsed_ms > 150u) {
+            if (now - long_logged_ms >= 1000u) {
+                dlog(DLOG_LOOP_LONG, (elapsed_ms > 4095u ? 4095u : elapsed_ms) | ((uint32_t)long_skipped << 12));
+                long_logged_ms = now;
+                long_skipped = 0;
+            } else if (long_skipped < 4095u) {
+                ++long_skipped;
+            }
+        }
+        {
+            uint16_t usb_now[USB_CDC_DIAG_COUNT];
+            usb_cdc_diag(usb_now);
+            for (uint8_t i = 0; i < USB_CDC_DIAG_COUNT; ++i) {
+                if (usb_now[i] != usb_seen[i]) {
+                    dlog(DLOG_USB, ((uint32_t)i << 16) | usb_now[i]);
+                    usb_seen[i] = usb_now[i];
+                }
+            }
+        }
         service_dmm(elapsed_ms);
         uint32_t events = input_take_event();
+        if (events) {
+            dlog(DLOG_KEY_EVENT, events); // keys are scanned in a timer IRQ; log them here, in the main loop
+        }
         if (events & KEY_POWER) shutdown_now(1);
         // Account for the previous interval before a key starts a new timeout.
         ui_tick(elapsed_ms);

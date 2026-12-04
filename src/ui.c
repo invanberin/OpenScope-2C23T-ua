@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "debuglog.h"
 
 #include "board.h"
 #include "dmm.h"
@@ -8623,6 +8624,15 @@ static void gen_apply(void) {
                      target_freq,
                      ui.gen_duty_percent,
                      ui.gen_amp_tenths_v);
+    {
+        // event log: only when output or waveform changes (sweep and FM call this repeatedly)
+        static uint32_t logged_gen = 0xFFFFFFFFu;
+        uint32_t word = ((uint32_t)(gen_running ? 1u : 0u) << 16) | ui.gen_wave;
+        if (word != logged_gen) {
+            logged_gen = word;
+            dlog(DLOG_GEN, word);
+        }
+    }
     gen_output_applied = gen_running ? 1u : 0u;
     gen_deferred_apply = 0;
     gen_deferred_apply_ms = 0;
@@ -10239,24 +10249,32 @@ static void ui_handle_menu_keys(uint32_t events) {
     }
 
     if (events & KEY_RIGHT) {
+        uint8_t old = ui.settings_row;
         cycle_u8(&ui.settings_row, SETTINGS_SELECTABLE_COUNT, 1);
+        dlog(DLOG_SETTINGS_NAV, (1u << 16) | ((uint32_t)old << 8) | ui.settings_row);
         ui_render();
         return;
     }
     if (events & KEY_LEFT) {
+        uint8_t old = ui.settings_row;
         cycle_u8(&ui.settings_row, SETTINGS_SELECTABLE_COUNT, -1);
+        dlog(DLOG_SETTINGS_NAV, (2u << 16) | ((uint32_t)old << 8) | ui.settings_row);
         ui_render();
         return;
     }
     // KEY_UP is reported by the physical DOWN key and KEY_DOWN by UP (see board.h), like everywhere
     // else in the UI. With two settings rows both directions reach the same row, so it does not show.
     if (events & KEY_UP) {
+        uint8_t old = ui.settings_row;
         settings_move_vertical(1);
+        dlog(DLOG_SETTINGS_NAV, (4u << 16) | ((uint32_t)old << 8) | ui.settings_row); // 4 = physical DOWN
         ui_render();
         return;
     }
     if (events & KEY_DOWN) {
+        uint8_t old = ui.settings_row;
         settings_move_vertical(-1);
+        dlog(DLOG_SETTINGS_NAV, (3u << 16) | ((uint32_t)old << 8) | ui.settings_row); // 3 = physical UP
         ui_render();
         return;
     }
@@ -11389,7 +11407,24 @@ void ui_tick(uint32_t elapsed_ms) {
     if (keys_injected) {
         uint32_t events = keys_injected;
         keys_injected = 0;
+        dlog(DLOG_KEY_REMOTE, events);
         ui_dispatch_keys(events, 0);
+    }
+    {
+        // event log: mode/overlay changes and battery percent/charging changes
+        static uint16_t logged_mode = 0xFFFFu;
+        static uint32_t logged_battery = 0xFFFFFFFFu;
+        uint16_t mode_word = (uint16_t)(((uint16_t)ui.overlay << 8) | ui.mode);
+        uint32_t batt = ((uint32_t)(battery_is_charging() ? 1u : 0u) << 23) |
+                        ((uint32_t)(battery_percent() & 0x7Fu) << 16);
+        if (mode_word != logged_mode) {
+            logged_mode = mode_word;
+            dlog(DLOG_MODE, mode_word);
+        }
+        if (batt != logged_battery) {
+            logged_battery = batt;
+            dlog(DLOG_BATTERY, batt | battery_millivolts());
+        }
     }
 
     if (screenshot_requested) {
