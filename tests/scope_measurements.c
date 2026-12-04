@@ -982,6 +982,61 @@ static void test_ground_calibration(void) {
     }
 }
 
+// Fork: CAL:ZERO starts the same calibration on both channels; CAL:ZERO? reports it in the u15 format.
+static void remote_cal_feed(int noisy_ch1) {
+    for (unsigned step = 0; scope_auto_zero_active && step < 1200; ++step) {
+        unsigned r = scope_cal.range;
+        int value[2] = {128 + (int)scope_cal.bias[0][r] - (1854 + (int)r * 2),
+                        128 + (int)scope_cal.bias[1][r] - 1864};
+        for (unsigned i = 0; i < SCOPE_SAMPLE_COUNT; ++i)
+            for (unsigned ch = 0; ch < 2; ++ch)
+                scope_samples[2*i + ch] = (ch && noisy_ch1 && r == 2) ? (i & 1u ? 90 : 160) :
+                    value[ch] < 0 ? 0 : value[ch] > 255 ? 255 : (uint8_t)value[ch];
+        scope_auto_zero_tick(20);
+    }
+}
+
+static void test_remote_cal_zero(void) {
+    ui_remote_cal_status_t st;
+    setup();
+    ui.running = 0;
+    capture_ready = 1;
+    for (unsigned ch = 0; ch < 2; ++ch)
+        for (unsigned r = 0; r < 9; ++r) ui_settings.scope_bias[ch][r] = 1861;
+    ui.mode = UI_MODE_DMM;
+    assert(ui_remote_cal_zero_start() == 1);
+    ui.mode = UI_MODE_SCOPE;
+    assert(ui_remote_cal_zero_start() == 0 && scope_auto_zero_active && scope_auto_zero_mask == 3);
+    assert(ui_remote_cal_zero_start() == 3);
+    uint16_t bias[2][9], rate[2][9];
+    ui_remote_cal_get(bias, rate);
+    assert(ui_remote_cal_set(bias, rate) == 3);
+    ui_remote_cal_zero_status(&st);
+    assert(st.state == 1 && st.range == 0);
+    remote_cal_feed(0);
+    ui_remote_cal_zero_status(&st);
+    assert(st.state == 2 && st.range == 9 && st.error_mask == 0);
+    for (unsigned r = 0; r < 9; ++r) {
+        assert(ui_settings.scope_bias[0][r] == 1854 + 2*r && ui_settings.scope_bias[1][r] == 1864);
+        assert(st.before_x10[0][r] == 70 - 20 * (int)r && st.before_x10[1][r] == -30);
+        assert(st.after_x10[0][r] == 0 && st.after_x10[1][r] == 0);
+    }
+
+    // A noisy CH2 on range 2: nothing saved, the channel is reported.
+    assert(ui_remote_cal_zero_start() == 0);
+    ui_remote_cal_zero_status(&st);
+    assert(st.state == 1 && st.before_x10[0][0] == 0);
+    remote_cal_feed(1);
+    ui_remote_cal_zero_status(&st);
+    assert(st.state == 3 && st.range == 2 && st.error_mask == 2);
+
+    // Leaving the oscilloscope mid-way counts as cancelled.
+    assert(ui_remote_cal_zero_start() == 0);
+    scope_auto_zero_active = 0;
+    ui_remote_cal_zero_status(&st);
+    assert(st.state == 4);
+}
+
 static void test_roll_frequencies(void) {
     setup();
     ui.scope_timebase = SCOPE_SLOW_ROLL_TIMEBASE_START;
@@ -1049,6 +1104,7 @@ int main(void) {
     assert(clipped_lines == 2 && clipped[0] == 0 && clipped[2] == 100);
     test_hardware_timing();
     test_ground_calibration();
+    test_remote_cal_zero();
 #if HW_TARGET_HW40
     test_stock_voltage_scale();
 #endif

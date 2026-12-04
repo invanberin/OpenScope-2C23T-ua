@@ -345,6 +345,11 @@ static struct {
     uint16_t delay_ms, age_ms, result_ms;
     uint8_t range, done, arm, failed;
 } scope_cal;
+// Fork: what CAL:ZERO? reports about the last baseline calibration (state as in ui.h).
+static struct {
+    uint8_t state, error_mask;
+    int16_t before_x10[2][SETTINGS_SCOPE_RANGE_COUNT], after_x10[2][SETTINGS_SCOPE_RANGE_COUNT];
+} scope_cal_report;
 static uint8_t scope_auto_time_active;
 static uint8_t scope_auto_time_mask;
 static uint8_t scope_auto_time_steps_left;
@@ -9495,6 +9500,8 @@ static void scope_auto_zero_begin(uint8_t mask) {
     scope_cal.result_ms = 0;
     scope_auto_zero_mask = (mask & 3u) ? (mask & 3u) : 3u;
     scope_auto_zero_active = 1;
+    for (uint8_t i = 0; i < sizeof(scope_cal_report); ++i) ((uint8_t *)&scope_cal_report)[i] = 0;
+    scope_cal_report.state = 1;
     for (unsigned ch = 0; ch < 2; ++ch)
         for (unsigned r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r)
             scope_cal.bias[ch][r] = ui_settings.scope_bias[ch][r];
@@ -9514,6 +9521,13 @@ static void scope_cal_finish(uint8_t ok) {
     }
     scope_cal.failed = !ok;
     scope_cal.result_ms = 1800;
+    if (scope_cal_report.state == 1u) {
+        if (!ok && !scope_cal_report.error_mask) // timeout: the channels still searching
+            scope_cal_report.error_mask = (uint8_t)(scope_auto_zero_mask & ~scope_cal.done & 3u);
+        scope_cal_report.state = ok ? 2u : 3u;
+    }
+    dlog(DLOG_CAL, ((uint32_t)(0x10u + scope_cal_report.state) << 16) |
+                   ((uint32_t)scope_cal.range << 8) | scope_cal_report.error_mask);
     scope_apply_settings_keep_frame(!ui.running && scope_frame_valid);
 }
 
@@ -9528,19 +9542,28 @@ static int scope_cal_measure(unsigned ch) {
         if (s < low) low = s;
         if (s > high) high = s;
     }
-    if (high - low > 24) return -1;
+    if (high - low > 24) {
+        scope_cal_report.error_mask |= (uint8_t)(1u << ch);
+        return -1;
+    }
     int32_t err = (int32_t)((sum * 256u + N/2) / N) - 128*256;
     uint16_t mag = (uint16_t)(err < 0 ? -err : err);
     uint16_t *bias = &scope_cal.bias[ch][scope_cal.range];
+    int16_t err_x10 = (int16_t)((err * 10 + (err < 0 ? -128 : 128)) / 256);
+    if (scope_cal.search[ch].error == UINT16_MAX)
+        scope_cal_report.before_x10[ch][scope_cal.range] = err_x10;
     if (mag < scope_cal.search[ch].error) {
         scope_cal.search[ch].error = mag;
         scope_cal.search[ch].best = *bias;
+        scope_cal_report.after_x10[ch][scope_cal.range] = err_x10;
     }
     if (err > 0) scope_cal.search[ch].hi = (int16_t)*bias - 1;
     else scope_cal.search[ch].lo = (int16_t)*bias + 1;
     if (mag <= 32u || scope_cal.search[ch].lo > scope_cal.search[ch].hi) {
         *bias = scope_cal.search[ch].best;
-        return scope_cal.search[ch].error <= 256u ? 1 : -1;
+        if (scope_cal.search[ch].error <= 256u) return 1;
+        scope_cal_report.error_mask |= (uint8_t)(1u << ch);
+        return -1;
     }
     *bias = (uint16_t)((scope_cal.search[ch].lo + scope_cal.search[ch].hi) / 2);
     return 0;
@@ -10884,6 +10907,7 @@ static void ui_dispatch_keys(uint32_t events, uint8_t from_panel) {
     if (events == 0) return;
     if (scope_auto_zero_active && ui.mode == UI_MODE_SCOPE) {
         if (events & KEY_MENU) {
+            scope_cal_report.state = 4;
             scope_cal_finish(0);
             scope_cal.result_ms = 0;
             ui_render();
@@ -12298,19 +12322,30 @@ void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]) {
     out[6] = ui_settings.scope_avg;
 }
 
-// --- u15: точний автонуль усіх діапазонів ---------------------------------------------------
-// Для кожного з 9 діапазонів (обидва канали разом): середнє за SCAL_FRAMES кадрів (точність ~0,1
-// відліку), пробний зсув ЦАП на SCAL_PROBE кроків -> скільки відліків дає один крок ЦАП, розрахунок
-
-// u2.0: the all-range auto-zero (CAL:ZERO) of u15 is not ported yet; upstream imports the stock
-// calibration instead. CAL? and CAL:SET work on the same table.
+// Fork: CAL:ZERO runs upstream's baseline calibration (the same as a long AUTO press) on both
+// channels and all 9 ranges; CAL:ZERO? reports it in the u15 format, so calibrate_zero.py works
+// unchanged. "Before" is the first measurement of a range with the stored DAC code, "after" the
+// best one, both in 0.1 count from 128.
 uint8_t ui_remote_cal_zero_start(void) {
-    return 4;
+    if (scope_auto_zero_active) return 3;
+    if (ui.mode != UI_MODE_SCOPE || ui.overlay != UI_OVERLAY_NONE) return 1;
+    scope_auto_zero_begin(3u);
+    if (!scope_auto_zero_active) return 1;
+    dlog(DLOG_CAL, 0x10000u);
+    return 0;
 }
 
 void ui_remote_cal_zero_status(ui_remote_cal_status_t *out) {
-    for (uint8_t i = 0; i < sizeof(*out); ++i) {
-        ((uint8_t *)out)[i] = 0;
+    // Leaving the scope ends the calibration without scope_cal_finish(): report it as cancelled.
+    if (scope_cal_report.state == 1u && !scope_auto_zero_active) scope_cal_report.state = 4;
+    out->state = scope_cal_report.state;
+    out->range = scope_cal_report.state == 2u ? SETTINGS_SCOPE_RANGE_COUNT : scope_cal.range;
+    out->error_mask = scope_cal_report.error_mask;
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
+            out->before_x10[ch][r] = scope_cal_report.before_x10[ch][r];
+            out->after_x10[ch][r] = scope_cal_report.after_x10[ch][r];
+        }
     }
 }
 
@@ -12325,6 +12360,7 @@ void ui_remote_cal_get(uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT], uint16_t ra
 
 uint8_t ui_remote_cal_set(const uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT],
                           const uint16_t rate[2][SETTINGS_SCOPE_RANGE_COUNT]) {
+    if (scope_auto_zero_active) return 3;
     for (uint8_t ch = 0; ch < 2u; ++ch) {
         for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
             if (bias[ch][r] > 4095u || !rate[ch][r] || rate[ch][r] > 4095u) {
