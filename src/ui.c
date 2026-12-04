@@ -11756,3 +11756,347 @@ uint8_t ui_gen_amplitude(void) {
 uint8_t ui_gen_duty(void) {
     return ui.gen_duty_percent;
 }
+
+// Remote (USB COM port) access to UI state. See remote.c.
+// ---------------------------------------------------------------------------
+
+_Static_assert(SCOPE_VISIBLE_SAMPLE_COUNT <= UI_REMOTE_SCOPE_MAX_POINTS,
+               "remote scope snapshot buffer too small");
+
+void ui_remote_keepalive(void) {
+    ui.sleep_ms = 0;
+    ui.sleep_due = 0;
+}
+
+void ui_remote_get_state(ui_remote_state_t *out) {
+    out->mode = (uint8_t)ui.mode;
+    out->overlay = (uint8_t)ui.overlay;
+    out->dmm_mode = ui.dmm_mode;
+    out->scope_display = scope_safe_display();
+}
+
+uint8_t ui_remote_set_dmm_mode(uint8_t mode) {
+    // Only the modes this meter really has (AUTO, DCV, ACV, RES, DIODE, CAP, LIVE) and u16 CONT.
+    if (mode > DMM_MODE_CONT || ui.mode != UI_MODE_DMM || ui.overlay != UI_OVERLAY_NONE) {
+        return 0;
+    }
+    ui_set_dmm_mode(mode);
+    return 1;
+}
+
+void ui_remote_scope_snapshot(ui_remote_scope_t *out) {
+    uint16_t count = scope_visible_sample_count();
+    uint16_t start = scope_capture_window_start();
+
+    if (count > UI_REMOTE_SCOPE_MAX_POINTS) {
+        count = UI_REMOTE_SCOPE_MAX_POINTS;
+    }
+    out->display = scope_safe_display();
+    out->enabled[0] = scope_ch_enabled[0];
+    out->enabled[1] = scope_ch_enabled[1];
+    out->dc[0] = scope_coupling_dc[0];
+    out->dc[1] = scope_coupling_dc[1];
+    out->vdiv_mv[0] = scope_vdiv_mv_for_channel(0);
+    out->vdiv_mv[1] = scope_vdiv_mv_for_channel(1);
+    // Report the time per point so that count * period equals the span the
+    // screen label shows (the fast timebases stretch fewer samples over it).
+    // (float: a 64-bit integer divide would pull in a libgcc helper we do not link.)
+    out->sample_period_ns = count ? (uint32_t)((float)scope_timebase_unit_ns_value() *
+                                                   (float)(SCOPE_X_DIVS * 10u) / (float)count + 0.5f)
+                                  : scope_sample_period_ns();
+    out->frame_id = scope_frame_id;
+    out->count = 0;
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        out->min_raw[ch] = scope_filtered_min_raw(ch);
+        out->max_raw[ch] = scope_filtered_max_raw(ch);
+    }
+    // Only the normal triggered Y-T capture is exposed; roll modes keep their
+    // data elsewhere and are not supported yet.
+    out->valid = (ui.mode == UI_MODE_SCOPE && scope_frame_valid &&
+                  ui.scope_display == SCOPE_DISPLAY_YT && !scope_slow_roll_active()) ? 1u : 0u;
+    if (!out->valid) {
+        return;
+    }
+    for (uint16_t i = 0; i < count; ++i) {
+        uint16_t idx = (uint16_t)((start + i) * 2u);
+        out->samples[0][i] = scope_samples[idx];
+        out->samples[1][i] = scope_samples[idx + 1u];
+    }
+    out->count = count;
+}
+
+void ui_remote_scope_cfg_get(ui_remote_cfg_t *out) {
+    int16_t *v = out->v;
+
+    v[0] = scope_safe_timebase();
+    v[1] = ui.scope_trigger_mode;
+    v[2] = ui.scope_trigger_source;
+    v[3] = ui.scope_trigger_edge;
+    v[4] = ui.scope_trigger_level;
+    v[5] = scope_h_pos;
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        v[6 + ch * 5] = scope_ch_enabled[ch];
+        v[7 + ch * 5] = scope_probe_x10[ch];
+        v[8 + ch * 5] = scope_vdiv_ch[ch];
+        v[9 + ch * 5] = scope_coupling_dc[ch];
+        v[10 + ch * 5] = scope_ch_pos[ch];
+    }
+    out->running = ui.running ? 1u : 0u;
+    out->timebase_count = SCOPE_TIMEBASE_COUNT;
+    out->vdiv_count = SCOPE_VDIV_COUNT;
+}
+
+uint8_t ui_remote_scope_cfg_set(const int16_t v[UI_REMOTE_CFG_FIELDS]) {
+    if (ui.mode != UI_MODE_SCOPE || ui.overlay != UI_OVERLAY_NONE) {
+        return 1;
+    }
+    if (v[0] < 0 || v[0] >= SCOPE_TIMEBASE_COUNT || v[1] < 0 || v[1] >= SCOPE_TRIGGER_COUNT ||
+        v[2] < 1 || v[2] > 2 || v[3] < 0 || v[3] > 1 || v[4] < 12 || v[4] > 243 ||
+        v[5] < -SCOPE_H_POS_LIMIT || v[5] > SCOPE_H_POS_LIMIT) {
+        return 2;
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        const int16_t *c = &v[6 + ch * 5];
+
+        if (c[0] < 0 || c[0] > 1 || c[1] < 0 || c[1] > 1 || c[2] < 0 || c[2] >= SCOPE_VDIV_COUNT ||
+            c[3] < 0 || c[3] > 1) {
+            return 2;
+        }
+    }
+
+    scope_auto_time_active = 0;
+    scope_auto_time_mask = 0;
+    scope_auto_time_steps_left = 0;
+    scope_auto_channel_mask = 0;
+    scope_auto_channel_steps_left[0] = scope_auto_channel_steps_left[1] = 0;
+    scope_auto_channel_stable_count[0] = scope_auto_channel_stable_count[1] = 0;
+    ui.scope_timebase = (uint8_t)v[0];
+    ui.scope_trigger_mode = (uint8_t)v[1];
+    ui.scope_trigger_source = (uint8_t)v[2];
+    ui.scope_trigger_edge = (uint8_t)v[3];
+    ui.scope_trigger_level = (uint8_t)v[4];
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        const int16_t *c = &v[6 + ch * 5];
+
+        scope_ch_enabled[ch] = (uint8_t)c[0];
+        scope_probe_x10[ch] = (uint8_t)c[1];
+        scope_vdiv_ch[ch] = (uint8_t)c[2];
+        scope_coupling_dc[ch] = (uint8_t)c[3];
+    }
+    scope_ch_enabled[scope_trigger_source_index()] = 1u; // the trigger source must be visible
+    ui.scope_vdiv = scope_safe_vdiv();
+    scope_h_pos = (int8_t)v[5];
+    scope_h_value_pos = scope_h_pos;
+    scope_h_value_timebase = scope_safe_timebase();
+    scope_cursor_time_sync_screen();
+    scope_cursor_level_sync_screen();
+    scope_trigger_locked = 0;
+    scope_roll_trigger_reset();
+    scope_apply_settings();
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        scope_ch_pos[ch] = scope_clamp_channel_pos(ch, v[10 + ch * 5]);
+    }
+    scope_trace_invalidate();
+    scope_hw_arm();
+    return 0;
+}
+
+// --- u10: повний буфер, генератор і числові вимірювання для протоколу ------------------------
+
+const uint8_t *ui_remote_scope_raw(uint16_t *count, uint16_t *view_start, uint16_t *view_count,
+                                   uint16_t *trig_index) {
+    *count = 0;
+    *view_start = 0;
+    *view_count = 0;
+    *trig_index = 0;
+    if (!(ui.mode == UI_MODE_SCOPE && scope_frame_valid &&
+          ui.scope_display == SCOPE_DISPLAY_YT && !scope_slow_roll_active())) {
+        return 0;
+    }
+    *count = SCOPE_SAMPLE_COUNT;
+    *view_start = scope_capture_window_start();
+    *view_count = scope_visible_sample_count();
+    *trig_index = (uint16_t)(*view_start + scope_trigger_screen_sample_pos());
+    return scope_samples; // CH1 і CH2 почергово: [CH1 0][CH2 0][CH1 1]...
+}
+
+int32_t ui_remote_measure(uint8_t ch, uint8_t what, uint8_t *ok) {
+    uint8_t min_raw;
+    uint8_t max_raw;
+
+    *ok = 0;
+    if (ch > 1u || !(ui.mode == UI_MODE_SCOPE && scope_frame_valid && scope_ch_enabled[ch])) {
+        return 0;
+    }
+    *ok = 1;
+    min_raw = scope_filtered_min_raw(ch);
+    max_raw = scope_filtered_max_raw(ch);
+    if (what == UI_REMOTE_MEAS_VPP) {
+        return (int32_t)scope_raw_span_mv(ch, max_raw >= min_raw ? (uint8_t)(max_raw - min_raw) : 0u);
+    } else if (what == UI_REMOTE_MEAS_VMAX) {
+        return scope_raw_delta_mv(ch, max_raw);
+    } else if (what == UI_REMOTE_MEAS_VMIN) {
+        return scope_raw_delta_mv(ch, min_raw);
+    } else if (what == UI_REMOTE_MEAS_VAVG) {
+        return scope_filtered_mean_mv(ch);
+    } else if (what == UI_REMOTE_MEAS_VRMS) {
+        return (int32_t)scope_rms_raw_mv(ch, scope_filtered_rms_raw(ch));
+    } else if (what == UI_REMOTE_MEAS_FREQ) {
+        return (int32_t)scope_filtered_freq_hz(ch);
+    }
+    *ok = 0;
+    return 0;
+}
+
+uint8_t ui_remote_set_running(uint8_t run, uint8_t single) {
+    if (ui.mode != UI_MODE_SCOPE || ui.overlay != UI_OVERLAY_NONE) {
+        return 1;
+    }
+    if (single) {
+        ui.scope_trigger_mode = SCOPE_TRIGGER_SINGLE;
+        run = 1;
+    }
+    ui.running = run ? 1u : 0u;
+    if (ui.running) {
+        scope_trigger_locked = 0;
+        scope_hw_arm();
+    }
+    ui_note_runtime_settings();
+    ui_render_mode_content();
+    return 0;
+}
+
+uint8_t ui_remote_gen_wave_valid(uint8_t wave) {
+    for (uint8_t i = 0; i < (uint8_t)sizeof(gen_wave_order); ++i) {
+        if (gen_wave_order[i] == wave) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Protocol names stay as in u10-u17 (the PC client keys on them); upstream's display names changed.
+static const char *const remote_wave_names[SIGGEN_WAVE_COUNT] = {
+    "SINE", "RECT", "SAW", "HALF", "FULL", "P STEP", "R STEP", "EXP UP",
+    "EXP DN", "DC", "MULTI AUD", "SINK PLS", "LORENTZ", "TRIANGLE", "NOISE", "ARBITRARY",
+};
+
+const char *ui_remote_gen_wave_name(uint8_t wave) {
+    return wave < SIGGEN_WAVE_COUNT ? remote_wave_names[wave] : "";
+}
+
+void ui_remote_gen_get(ui_remote_gen_t *out) {
+    out->running = gen_running ? 1u : 0u;
+    out->wave = ui.gen_wave;
+    out->wave_count = SIGGEN_WAVE_COUNT;
+    out->freq_hz = ui.gen_freq_hz;
+    out->duty_percent = ui.gen_duty_percent;
+    out->amp_tenths_v = ui.gen_amp_tenths_v;
+}
+
+uint8_t ui_remote_gen_set(const ui_remote_gen_t *in) {
+    uint8_t wave_changed;
+
+    if (ui.mode == UI_MODE_DMM) {
+        return 1; // у мультиметрі генератор вимкнено (так задумано в прошивці)
+    }
+    if (in->running > 1u || !ui_remote_gen_wave_valid(in->wave) ||
+        in->freq_hz < GEN_MIN_FREQ_HZ || in->freq_hz > GEN_MAX_FREQ_HZ ||
+        in->duty_percent < 1u || in->duty_percent > 100u ||
+        in->amp_tenths_v < 1u || in->amp_tenths_v > 33u) {
+        return 2;
+    }
+    wave_changed = (uint8_t)(in->wave != ui.gen_wave);
+    ui.gen_wave = in->wave;
+    ui.gen_freq_hz = in->freq_hz;
+    ui.gen_duty_percent = in->duty_percent;
+    ui.gen_amp_tenths_v = in->amp_tenths_v;
+    gen_freq_sync_editor_unit();
+    if (wave_changed && ui.gen_wave == SIGGEN_WAVE_ARBITRARY) {
+        ui.gen_param = GEN_PARAM_FREQ;
+        arb_scan_files();
+        if (arb_file_index >= arb_file_count() && arb_file_count() > 0) {
+            arb_file_index = 0;
+        }
+        arb_load_waveform();
+    }
+    gen_running = in->running;
+    if (ui.mode == UI_MODE_GEN) {
+        ui.running = gen_running;
+    }
+    gen_apply();
+    ui_note_runtime_settings();
+    if (ui.mode == UI_MODE_GEN && ui.overlay == UI_OVERLAY_NONE) {
+        ui_render_mode_content();
+    } else {
+        ui_redraw_battery_status(); // значок ГЕН у заголовку
+    }
+    return 0;
+}
+
+uint32_t ui_remote_timebase_ns_per_div(void) {
+    return scope_timebase_unit_ns_value() * 10u;
+}
+
+// --- u14: версія і налаштування для автотесту --------------------------------------------
+
+const char *ui_remote_version(void) {
+    return FIRMWARE_VERSION_TEXT;
+}
+
+void ui_remote_settings(uint8_t out[UI_REMOTE_SETTINGS_FIELDS]) {
+    out[0] = ui_settings.beep_level;
+    out[1] = ui_settings.brightness_level;
+    out[2] = ui_settings.startup_screen;
+    out[3] = ui_settings.sleep_enabled;
+    out[4] = 0; // u2.0: USB mode, language and scope averaging are not ported yet
+    out[5] = 0;
+    out[6] = 0;
+}
+
+// --- u15: точний автонуль усіх діапазонів ---------------------------------------------------
+// Для кожного з 9 діапазонів (обидва канали разом): середнє за SCAL_FRAMES кадрів (точність ~0,1
+// відліку), пробний зсув ЦАП на SCAL_PROBE кроків -> скільки відліків дає один крок ЦАП, розрахунок
+
+// u2.0: the all-range auto-zero (CAL:ZERO) of u15 is not ported yet; upstream imports the stock
+// calibration instead. CAL? and CAL:SET work on the same table.
+uint8_t ui_remote_cal_zero_start(void) {
+    return 4;
+}
+
+void ui_remote_cal_zero_status(ui_remote_cal_status_t *out) {
+    for (uint8_t i = 0; i < sizeof(*out); ++i) {
+        ((uint8_t *)out)[i] = 0;
+    }
+}
+
+void ui_remote_cal_get(uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT], uint16_t rate[2][SETTINGS_SCOPE_RANGE_COUNT]) {
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
+            bias[ch][r] = ui_settings.scope_bias[ch][r];
+            rate[ch][r] = ui_settings.scope_bias_rate[ch][r];
+        }
+    }
+}
+
+uint8_t ui_remote_cal_set(const uint16_t bias[2][SETTINGS_SCOPE_RANGE_COUNT],
+                          const uint16_t rate[2][SETTINGS_SCOPE_RANGE_COUNT]) {
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
+            if (bias[ch][r] > 4095u || !rate[ch][r] || rate[ch][r] > 4095u) {
+                return 2;
+            }
+        }
+    }
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        for (uint8_t r = 0; r < SETTINGS_SCOPE_RANGE_COUNT; ++r) {
+            ui_settings.scope_bias[ch][r] = bias[ch][r];
+            ui_settings.scope_bias_rate[ch][r] = rate[ch][r];
+        }
+    }
+    settings_note(&ui_settings);
+    if (ui.mode == UI_MODE_SCOPE) {
+        scope_apply_settings_keep_frame(1);
+    }
+    return 0;
+}

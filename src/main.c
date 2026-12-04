@@ -3,6 +3,7 @@
 #include "dmm.h"
 #include "display.h"
 #include "fw_update.h"
+#include "remote.h"
 #include "settings.h"
 #include "siggen.h"
 #include "ui.h"
@@ -201,6 +202,7 @@ int main(void) {
     uint32_t last_tick = board_millis(), last_beep = last_tick;
 
     while (1) {
+        board_loop_mark(); // DIAG?: real main-loop pass time against USB SOF frames
         uint32_t active_start = load_counter_read();
         uint32_t now = board_millis();
         uint32_t elapsed_ms = now - last_tick;
@@ -232,6 +234,7 @@ int main(void) {
         uint32_t idle_ms = board_millis();
         do {
             usb_msc_poll();
+            remote_poll(); // line protocol of the PC client (remote.c), next to upstream's commands
 #if !HW_TARGET_HW40
             lcd_service_pending_rows();
 #endif

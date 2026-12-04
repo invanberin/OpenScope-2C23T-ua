@@ -440,14 +440,23 @@ static void test_cdc_command_dispatch(void) {
     (void)setup(512, FAT_TYPE_12, 1);
     usb_ready = usb_configured = 1;
     remote_freq = remote_freq_calls = 0;
-    cdc_rx_pending = 0;
+    cdc_rx_head = cdc_rx_tail = 0;
+    cdc_rx_stalled = 0;
     REG32(NVIC_ISER0) = USB_IRQ_MASK;
     pma_write(USB_EP3_RX, command, sizeof(command) - 1u);
     USB_PMA16(3u * 8u + 6u) = sizeof(command) - 1u;
     cdc_receive_command();
-    assert(cdc_rx_pending && !remote_freq_calls);
-    usb_msc_poll();
-    assert(!cdc_rx_pending && remote_freq_calls == 1 && remote_freq == 2000u);
+    // The packet lands in the receive ring; the fork's line parser (remote.c) splits it into lines
+    // and hands upstream commands back through usb_cdc_upstream_command().
+    assert(cdc_rx_head == sizeof(command) - 1u && !remote_freq_calls);
+    {
+        uint8_t line[32];
+        uint16_t n = usb_cdc_read(line, sizeof(line) - 1u);
+        line[n] = 0;
+        assert(n == sizeof(command) - 1u && cdc_rx_head == cdc_rx_tail);
+        usb_cdc_upstream_command((const char *)line);
+    }
+    assert(remote_freq_calls == 1 && remote_freq == 2000u);
     usb_msc_poll();
     assert(remote_freq_calls == 1);
     assert(handle_cdc_gen_command("GEN:FREQ:4294967295"));

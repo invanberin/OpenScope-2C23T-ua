@@ -6,6 +6,7 @@
 #include "fw_update.h"
 #include "hw.h"
 #include "screenshot.h"
+#include "usb_cdc.h"
 #include "stock_logo.h"
 #include "ui.h"
 #include "w25q.h"
@@ -2264,8 +2265,16 @@ static uint8_t cdc_tx_buf[CDC_TX_BUF_SIZE];
 static volatile uint16_t cdc_tx_head;
 static volatile uint16_t cdc_tx_tail;
 static volatile uint8_t cdc_tx_busy;
-static uint8_t cdc_rx_command[32];
-static volatile uint8_t cdc_rx_pending;
+// Received bytes for the line protocol (remote.c). Upstream commands (MODE:, KEY:, GEN:, ...) are
+// split into lines there too and handed back through usb_cdc_upstream_command().
+enum { CDC_RX_RING_SIZE = 512 };
+static uint8_t cdc_rx_ring[CDC_RX_RING_SIZE];
+static volatile uint16_t cdc_rx_head;
+static volatile uint16_t cdc_rx_tail;
+static volatile uint8_t cdc_rx_stalled; // a packet waits in EP3 because the ring was full
+static volatile uint8_t cdc_host_dtr;
+static uint8_t cdc_quiet;               // a line-protocol session is open: no unsolicited telemetry
+static uint16_t cdc_diag[USB_CDC_DIAG_COUNT];
 
 static uint32_t cdc_pause_usb_irq(void) {
     uint32_t enabled = REG32(NVIC_ISER0) & USB_IRQ_MASK;
@@ -2603,34 +2612,36 @@ static void handle_cdc_rx_command(const char *cmd) {
     }
 }
 
-// Keep OUT NAKed until the main loop can run the command outside the IRQ.
-static void cdc_receive_command(void) {
-    uint16_t len = pma_get_rx_count(3);
-    if (usb_configured && !cdc_rx_pending && len && len < sizeof(cdc_rx_command)) {
-        pma_read(USB_EP3_RX, cdc_rx_command, len);
-        cdc_rx_command[len] = 0;
-        cdc_rx_pending = 1;
-    }
-    ep_clear_rx_ctr(3);
-    ep_set_rx_stat(3, usb_configured && !cdc_rx_pending ? USB_STAT_VALID : USB_STAT_NAK);
+static uint16_t cdc_rx_free(void) {
+    return (uint16_t)((cdc_rx_tail - cdc_rx_head - 1u) & (CDC_RX_RING_SIZE - 1u));
 }
 
-static void cdc_poll_command(void) {
-    if (!cdc_rx_pending) {
+// Moves one OUT packet into the ring. If it does not fit, the endpoint stays NAKed until the main
+// loop has drained the ring (usb_cdc_poll), so no byte is lost.
+static void cdc_take_rx_packet(void) {
+    uint16_t len = pma_get_rx_count(3);
+    uint8_t packet[USB_EP3_SIZE];
+
+    if (len > sizeof(packet)) {
+        len = sizeof(packet);
+    }
+    if (len > cdc_rx_free()) {
+        cdc_rx_stalled = 1;
+        ep_set_rx_stat(3, USB_STAT_NAK);
         return;
     }
-    uint8_t command[sizeof(cdc_rx_command)];
-    uint32_t irq = cdc_pause_usb_irq();
-    uint8_t pending = cdc_rx_pending && usb_configured;
-    if (pending) {
-        buf_copy(command, cdc_rx_command, sizeof(command));
-        cdc_rx_pending = 0;
-        ep_set_rx_stat(3, USB_STAT_VALID);
+    pma_read(USB_EP3_RX, packet, len);
+    for (uint16_t i = 0; i < len; ++i) {
+        cdc_rx_ring[cdc_rx_head] = packet[i];
+        cdc_rx_head = (uint16_t)((cdc_rx_head + 1u) & (CDC_RX_RING_SIZE - 1u));
     }
-    cdc_restore_usb_irq(irq);
-    if (pending) {
-        handle_cdc_rx_command((const char *)command);
-    }
+    cdc_rx_stalled = 0;
+    ep_set_rx_stat(3, usb_configured ? USB_STAT_VALID : USB_STAT_NAK);
+}
+
+static void cdc_receive_command(void) {
+    ep_clear_rx_ctr(3);
+    cdc_take_rx_packet();
 }
 
 static void cdc_pump_tx(void) {
@@ -2660,7 +2671,7 @@ static void cdc_tx_complete(void) {
 }
 
 void usb_cdc_send_bytes(const uint8_t *data, uint16_t len) {
-    if (!usb_cdc_is_configured()) {
+    if (!usb_cdc_is_configured() || cdc_quiet) {
         return;
     }
     uint32_t irq = cdc_pause_usb_irq();
@@ -2700,6 +2711,77 @@ uint8_t usb_cdc_is_configured(void) {
     return usb_configured && !usb_suspended;
 }
 
+// --- line-protocol API (usb_cdc.h) ----------------------------------------------------------
+
+uint8_t usb_cdc_connected(void) {
+    return usb_cdc_is_configured() && cdc_host_dtr;
+}
+
+uint16_t usb_cdc_read(uint8_t *dst, uint16_t max) {
+    uint16_t n = 0;
+    uint32_t irq = cdc_pause_usb_irq();
+    while (n < max && cdc_rx_tail != cdc_rx_head) {
+        dst[n++] = cdc_rx_ring[cdc_rx_tail];
+        cdc_rx_tail = (uint16_t)((cdc_rx_tail + 1u) & (CDC_RX_RING_SIZE - 1u));
+    }
+    cdc_restore_usb_irq(irq);
+    return n;
+}
+
+void usb_cdc_poll(void) {
+    if (!cdc_rx_stalled) {
+        return;
+    }
+    uint32_t irq = cdc_pause_usb_irq();
+    if (cdc_rx_stalled && usb_configured && pma_get_rx_count(3) <= cdc_rx_free()) {
+        cdc_take_rx_packet();
+    }
+    cdc_restore_usb_irq(irq);
+}
+
+uint8_t usb_cdc_write(const uint8_t *src, uint16_t len, uint16_t timeout_ms) {
+    uint32_t last = board_millis();
+
+    while (len) {
+        if (!usb_cdc_connected()) {
+            ++cdc_diag[6];
+            return 0;
+        }
+        uint32_t irq = cdc_pause_usb_irq();
+        uint16_t free_bytes = (uint16_t)((cdc_tx_tail - cdc_tx_head - 1u) & (CDC_TX_BUF_SIZE - 1u));
+        uint16_t n = free_bytes < len ? free_bytes : len;
+        for (uint16_t i = 0; i < n; ++i) {
+            cdc_tx_buf[cdc_tx_head] = src[i];
+            cdc_tx_head = (uint16_t)((cdc_tx_head + 1u) % CDC_TX_BUF_SIZE);
+        }
+        cdc_pump_tx();
+        cdc_restore_usb_irq(irq);
+        if (n) {
+            src += n;
+            len = (uint16_t)(len - n);
+            last = board_millis();
+        } else if (board_millis() - last > timeout_ms) {
+            ++cdc_diag[5];
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void usb_cdc_diag(uint16_t out[USB_CDC_DIAG_COUNT]) {
+    for (uint8_t i = 0; i < USB_CDC_DIAG_COUNT; ++i) {
+        out[i] = cdc_diag[i];
+    }
+}
+
+void usb_cdc_set_quiet(uint8_t quiet) {
+    cdc_quiet = quiet ? 1u : 0u;
+}
+
+void usb_cdc_upstream_command(const char *line) {
+    handle_cdc_rx_command(line);
+}
+
 
 static void usb_handle_setup(const uint8_t *setup) {
     uint8_t bm = setup[0];
@@ -2728,6 +2810,16 @@ static void usb_handle_setup(const uint8_t *setup) {
             static const uint8_t line_coding[7] = { 0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08 };
             ep0_send(line_coding, 7, len);
         } else if (req == 0x22 || req == 0x23) {
+            if (req == 0x22) { // SET_CONTROL_LINE_STATE: bit 0 = DTR
+                uint8_t dtr = (uint8_t)(value & 1u);
+                if (dtr != cdc_host_dtr) {
+                    ++cdc_diag[dtr ? 2 : 1];
+                    if (!dtr) {
+                        cdc_quiet = 0;
+                    }
+                }
+                cdc_host_dtr = dtr;
+            }
             ep0_send_zlp();
         } else {
             ep0_stall();
@@ -2784,7 +2876,8 @@ static void usb_handle_setup(const uint8_t *setup) {
         ep_set_tx_stat(3, USB_STAT_NAK);
         ep_set_rx_stat(3, USB_STAT_VALID);
         cdc_tx_busy = 0;
-        cdc_rx_pending = 0;
+        cdc_rx_head = cdc_rx_tail = 0;
+        cdc_rx_stalled = 0;
         ep0_send_zlp();
         break;
     case 0x08:
@@ -2882,7 +2975,8 @@ static void usb_reset_core(void) {
     cdc_tx_head = 0;
     cdc_tx_tail = 0;
     cdc_tx_busy = 0;
-    cdc_rx_pending = 0;
+    cdc_rx_head = cdc_rx_tail = 0;
+    cdc_rx_stalled = 0;
 }
 
 void usb_msc_init(void) {
@@ -2945,7 +3039,8 @@ void usb_msc_set_enabled(uint8_t enabled) {
     usb_ready = 0;
     usb_configured = 0;
     usb_suspended = 1;
-    cdc_rx_pending = 0;
+    cdc_rx_head = cdc_rx_tail = 0;
+    cdc_rx_stalled = 0;
     msc_abort_transfer();
 }
 
@@ -2962,7 +3057,7 @@ void usb_msc_poll(void) {
         return;
     }
     usb_link_poll();
-    cdc_poll_command();
+    usb_cdc_poll();
     if (msc_out_pending || raw_flush_pending) return;
 
     if (raw_update_scan_pending && !raw_update_streaming && !msc_update_candidate) {
@@ -3021,6 +3116,9 @@ void USB_LP_CAN1_RX0_IRQHandler(void) {
             ++diag_rst;
 #endif
             USB_ISTR = (uint16_t)~USB_ISTR_RESET;
+            ++cdc_diag[0];
+            cdc_host_dtr = 0;
+            cdc_quiet = 0;
             usb_reset_core();
             continue;
         }
@@ -3029,10 +3127,12 @@ void USB_LP_CAN1_RX0_IRQHandler(void) {
             ++diag_susp;
 #endif
             USB_ISTR = (uint16_t)~USB_ISTR_SUSP;
+            ++cdc_diag[3];
             usb_suspended = 1;
         }
         if (istr & USB_ISTR_WKUP) {
             USB_ISTR = (uint16_t)~USB_ISTR_WKUP;
+            ++cdc_diag[4];
             usb_suspended = 0;
             usb_last_frame = USB_FNR & 0x07FFu;
             usb_last_frame_ticks = board_wall_cycles();

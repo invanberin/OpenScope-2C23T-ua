@@ -37,6 +37,19 @@ void gpio_config_mask(uint32_t base, uint16_t mask, uint8_t cfg);
 void load_counter_init(void);
 uint32_t load_counter_read(void);
 uint32_t load_counter_elapsed(uint32_t start, uint32_t end);
+
+// OpenScope-2C23T-ua: real time against USB SOF frames (the host sends one per ms while connected).
+// Call board_loop_mark() at the start of every main-loop pass.
+typedef struct {
+    uint32_t cpu_khz;      // core clock measured with SysTick over 8 SOF frames (0 - no SOF)
+    uint32_t delay1_us;    // real duration of delay_ms(1), us
+    uint16_t loop_avg_x10; // average main-loop pass since the last request, 0.1 ms
+    uint16_t loop_max_ms;  // longest pass, ms
+    uint32_t loops;        // passes counted
+} board_timing_t;
+
+void board_loop_mark(void);
+void board_timing_measure(board_timing_t *out); // blocks ~15 ms; resets the loop statistics
 // DWT for short active intervals; TMR2 for elapsed time across shallow sleep.
 uint32_t board_cycle_counter_read(void);
 uint32_t board_wall_cycles(void);
