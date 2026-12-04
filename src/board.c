@@ -105,7 +105,24 @@ static void legacy_scope_clock_init(void) {
 }
 #endif
 
+#if HW_TARGET_HW40
+// HW4.0 runs the core at 192 MHz (set by the bootloader); the 12000-iteration loop then takes about
+// 750 us per millisecond. board_init() starts the DWT cycle counter and the core clock, so wait on it.
+static elapsed_clock_t elapsed_clock;
+#endif
+
 void delay_ms(uint32_t ms) {
+#if HW_TARGET_HW40
+    const uint32_t per_ms = elapsed_clock.cycles_per_ms;
+    if (per_ms) {
+        while (ms--) {
+            const uint32_t t0 = REG32(0xE0001004u); // DWT.CYCCNT
+            while ((uint32_t)(REG32(0xE0001004u) - t0) < per_ms) {
+            }
+        }
+        return;
+    }
+#endif
     while (ms--) {
 #if !HW_TARGET_HW40
         const uint32_t loops = delay_iterations;
