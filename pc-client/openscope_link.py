@@ -26,6 +26,11 @@ class LinkError(Exception):
 
 
 class Device:
+    protocol = "fork"
+    caps = {"scope_full": True, "scope_cfg": True, "screen": True, "log": True, "diag": True,
+            "settings": True, "cal": True}
+    saw_upstream = False    # під час *IDN? приходили лише рядки upstream ("$...")
+
     def __init__(self, port, timeout=2.0):
         self.ser = serial.Serial(port, 115200, timeout=timeout, write_timeout=timeout)
         try:
@@ -44,10 +49,11 @@ class Device:
 
     TELEMETRY_SKIP = 600    # u2.0: up to 4 KB of upstream "$..." lines queued while the port was closed
 
-    def _line(self):
+    def _line(self, deadline=None):
         # Firmware u2.0 also carries upstream's unsolicited telemetry ("$DMM,...", "$MODE,...").
         # Our first command mutes it, but lines already queued in the device still arrive; no reply
         # of this protocol starts with "$", so such lines are skipped.
+        import time
         for _ in range(self.TELEMETRY_SKIP):
             raw = self.ser.readline()
             if not raw.endswith(b"\n"):
@@ -55,6 +61,9 @@ class Device:
             line = raw[:-1].decode("ascii", "replace").rstrip("\r")
             if not line.startswith("$"):
                 return line
+            self.saw_upstream = True
+            if deadline is not None and time.monotonic() > deadline:
+                break
         raise LinkError("only upstream telemetry from the device")
 
     def _send(self, text):
@@ -120,16 +129,21 @@ class Device:
 
     def idn(self):
         """Handshake. A packet left over from an earlier session may still arrive first,
-        so skip junk until the identification line shows up."""
+        so skip junk until the identification line shows up. Gives up after ~3 s of "$" lines only: firmware without
+        this protocol (upstream) streams its own lines forever."""
+        import time
+        deadline = time.monotonic() + 3.0
         for _ in range(4):
             self._send("*IDN?")
             for _ in range(4):
                 try:
-                    line = self._line()
+                    line = self._line(deadline)
                 except LinkError:
                     break
                 if line.startswith("F2C23T,"):
                     return line
+            if time.monotonic() > deadline:
+                break
         raise LinkError("device did not answer *IDN?")
 
     DIAG_NAMES = ["скидань шини", "DTR опущено", "DTR піднято", "suspend", "wakeup",

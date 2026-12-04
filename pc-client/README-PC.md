@@ -4,8 +4,13 @@
 
 Desktop client for the **FNIRSI 2C23T HW V0.4** running firmware from the
 [OpenScope-2C23T-ua](https://github.com/invanberin/OpenScope-2C23T-ua) fork: u17 (branch `hw-v0.4`) or u2.0
-(branch `u2.0`). It does **not** work with the stock firmware or with upstream firmware without the fork's
-changes: it needs the fork's text protocol.
+(branch `u2.0`). It does **not** work with the stock firmware.
+
+With upstream firmware without the fork's changes (v2026.12.4, its own CDC protocol) the client runs in a
+**limited mode**: multimeter, generator (built-in waveforms, frequency, amplitude, duty cycle, writing an
+arbitrary waveform to the disk), virtual keys, and a scope with 300 visible points per channel and settings
+in steps (timebase ±, V/div ±). There is no full buffer, trigger and channel settings, recipes, screen
+mirror, log or calibration. The device follows the open tab's mode. Tested only against a simulator.
 
 ## Features
 
@@ -21,7 +26,7 @@ changes: it needs the fork's text protocol.
 ## Tested on a device
 
 The main tabs (scope, multimeter, generator, mirror, log) worked with firmware u10–u16. **Not tested on a
-device**: use with u2.0, cursors, spectrum, decoders, the arbitrary waveform editor, these packaged builds.
+device**: use with u2.0, cursors, spectrum, decoders, the arbitrary waveform editor, these packaged builds, the limited mode with upstream firmware.
 Please report what you find:
 [how to report](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md#how-to-report).
 

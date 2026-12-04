@@ -37,7 +37,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONUTF8: "1"
         run: |
-          for t in test_presets test_u2 test_scope_math test_bus_decode test_arb_wave; do python $t.py; done
+          for t in test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream; do python $t.py; done
           if [ "$RUNNER_OS" = Linux ]; then python test_link.py; fi   # device simulator needs a pty
       - name: Build
         env:

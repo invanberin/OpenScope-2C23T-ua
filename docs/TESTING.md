@@ -18,7 +18,7 @@ Statuses: **verified**, **partial**, **failure**, **not tested**. State as of 20
 | Zero calibration via `CAL:ZERO` | `tests/scope_measurements.c`: start codes, before/after, noise, cancel | passes |
 | HW4.0 build | `tools/build_hw4.sh` | 235,062 B, fits |
 | Older boards (&lt;HW4.0) build | same build with the `release-lt-hw4` layout | 223,823 of 229,376 B (97.6 %); not tested on a device and not published |
-| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py` | pass |
+| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (upstream firmware simulator) | pass |
 | Client look | window screenshots with the simulator and synthetic frames (UART 115200, I2C 100 kHz, SPI) | checked by eye |
 
 Running the host tests (Linux, no clang):
@@ -27,7 +27,7 @@ Running the host tests (Linux, no clang):
 pip install ziglang==0.13.0
 make -k test CLANG="python3 -m ziglang cc" \
   HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
-cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave; do python3 $t.py; done
+cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream; do python3 $t.py; done
 ```
 
 `-UNDEBUG` is needed: `zig cc -O2` defines `NDEBUG` by itself, which removes the tests' `assert`s.
@@ -71,6 +71,7 @@ decoders, any board with UART / I2C / SPI (Arduino, a USB-UART adapter, an I2C s
 | P11 | Same client with firmware u17 (branch hw-v0.4) | works as before | not tested |
 | P12 | USB DISK or DISK+COM; Generator tab → "Редактор довільної форми…": Кардіограма, write as `CARDIO`; on the device Generator → ARBITRARY, pick `CARDIO`, look at the output on CH1 | the disk is found by itself; the device lists the file; the scope shows the drawn shape at the set frequency | not tested |
 | P13 | Packaged client from Releases on Windows 10/11 and on Linux: start, connect, Log tab, close | starts without Python; logs and recipes next to the program file | not tested |
+| P14 | Device with plain upstream v2026.12.4 firmware (no fork), USB DISK+COM; client: connect, go through the Scope, Multimeter, Generator, Screen and keys tabs | connects in ~3 s, labelled "limited mode"; the device switches mode to match the tab; scope shows 300 points, "Timebase ±" and "V/div ±" change the device's settings; meter reading shown; generator starts and changes frequency; virtual keys work | not tested |
 
 ## 3. Known limits
 
@@ -78,6 +79,8 @@ decoders, any board with UART / I2C / SPI (Arduino, a USB-UART adapter, an I2C s
 - The decoders see one 2048-sample frame on two channels: SPI has no CS line, words are split by clock
   pauses. A bit needs at least 3 samples — look at fast buses with a shorter timebase.
 - The older-board (&lt;HW4.0) build is not published: there is nothing to test it on.
+- With upstream firmware the client runs in a limited mode: the scope gets only 300 visible points per
+  channel, and there is no full buffer, scope settings, recipes, screen mirror, log or calibration.
 
 ## How to report
 

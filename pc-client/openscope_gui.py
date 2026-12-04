@@ -27,6 +27,7 @@ import openscope_link as link
 import paths
 import presets as recipes
 import scope_math as SM
+import upstream_link
 import theme as T
 
 COMPACT_WIDTH = 1200          # вужче за це - компактне компонування (ноутбук 900×560)
@@ -131,6 +132,8 @@ class Worker(QThread):
             pass                                             # older firmware has no DIAG?
 
     def read_scope(self, dev):
+        if not dev.caps["scope_full"]:
+            return dev.scope()
         if self.full is not False:
             try:
                 d = dev.scope_all()
@@ -142,17 +145,37 @@ class Worker(QThread):
                 self.full = False                            # прошивка до u10: лише видимі 300 точок
         return dev.scope()
 
+    def open_device(self, protocol=None):
+        """Відкрити порт: спершу протокол форку, якщо не відповів - протокол upstream (обмежено)."""
+        if protocol in (None, "fork"):
+            dev = link.Device(self.port)
+            try:
+                return dev, dev.idn()
+            except link.LinkError:
+                dev.close()
+                if protocol == "fork":
+                    raise
+            self.status.emit("Протокол форку не відповів, пробую протокол upstream…")
+        dev = upstream_link.UpstreamDevice(self.port)
+        try:
+            dev.identify()
+        except link.LinkError:
+            dev.close()
+            raise link.LinkError("прилад не відповів ні протоколом форку, ні протоколом upstream")
+        return dev, dev.idn()
+
     def run(self):
         try:
-            dev = link.Device(self.port)
-            idn = dev.idn()
+            dev, idn = self.open_device()
+            self.protocol = dev.protocol
             self.status.emit("Підключено: " + idn)
             try:
                 fw = dev.version()                           # u14+
             except link.LinkError:
                 fw = ""
-            self.info.emit({"idn": idn, "fw": fw})
-            self.log_diag(dev, "початок сеансу")
+            self.info.emit({"idn": idn, "fw": fw, "protocol": dev.protocol})
+            if dev.caps["diag"]:
+                self.log_diag(dev, "початок сеансу")
             try:
                 self.waves.emit(dev.gen_waves())
                 self.has_gen = True
@@ -171,7 +194,7 @@ class Worker(QThread):
                         except link.LinkError as e:
                             self.status.emit("Помилка пристрою: %s" % e)
                     self.dmm.emit(dev.dmm())
-                    if tick % 6 == 0:
+                    if tick % 6 == 0 and dev.caps["scope_cfg"]:
                         try:
                             self.cfg.emit(dev.scope_cfg())
                         except link.LinkError as e:
@@ -179,8 +202,10 @@ class Worker(QThread):
                     if self.want_scope:
                         self.scope.emit(self.read_scope(dev))
                     if self.has_gen and tick % 5 == 2:
-                        self.gen.emit(dev.gen())
-                    if self.want_log and self.has_log is not False:
+                        g = dev.gen()
+                        if g is not None:
+                            self.gen.emit(g)
+                    if self.want_log and self.has_log is not False and dev.caps["log"]:
                         try:
                             self.devlog.emit(dev.log())
                             self.has_log = True
@@ -188,7 +213,7 @@ class Worker(QThread):
                             if "UNKNOWN_COMMAND" not in str(e):
                                 raise
                             self.has_log = False         # прошивка до u12
-                    if self.want_screen and tick % 3 == 0:
+                    if self.want_screen and tick % 3 == 0 and dev.caps["screen"]:
                         t0 = time.monotonic()
                         self.screen.emit(dev.screen())
                         self.last_frame_ms = int((time.monotonic() - t0) * 1000)
@@ -214,10 +239,10 @@ class Worker(QThread):
                             pass
                         self.msleep(800)
                         try:
-                            dev = link.Device(self.port)
-                            dev.idn()
+                            dev, _ = self.open_device(self.protocol)
                             self.log("порт перевідкрито, зв'язок відновлено")
-                            self.log_diag(dev, "після відновлення")
+                            if dev.caps["diag"]:
+                                self.log_diag(dev, "після відновлення")
                         except (link.LinkError, link.serial.SerialException, OSError) as e2:
                             self.log("не вдалося перевідкрити: %s" % e2)
                 tick += 1
@@ -270,6 +295,9 @@ class ScopeView(QWidget):
                         m["vpp"] = max(ch["dev_max"] - ch["dev_min"], 0) * k
                         m["max"] = (ch["dev_max"] - 128) * k
                         m["min"] = (ch["dev_min"] - 128) * k
+                    if m and "dev_vpp_mv" in ch:         # протокол upstream: розмах і частоту міряє прилад
+                        m["vpp"] = ch["dev_vpp_mv"] / 1000.0
+                        m["freq"] = float(ch["dev_freq"])
                     self.meas[i] = m
         self.update()
 
@@ -1178,7 +1206,8 @@ class Main(QMainWindow):
             self.tab_bar.colors.append(T.MODE[key])
         self.recipes_tab = self.tabs.widget(1)
         self.screen_tab = self.tabs.widget(4)
-        self.tabs.currentChanged.connect(lambda _i: (self.tab_bar.update(), QTimer.singleShot(0, self.show_screen)))
+        self.tabs.currentChanged.connect(lambda _i: (self.tab_bar.update(), QTimer.singleShot(0, self.show_screen),
+                                                     self.sync_upstream_mode()))
 
         # «підвал»: підключення, стан зв'язку, батарея, повідомлення, тека останнього збереженого файлу
         foot = QFrame()
@@ -1274,6 +1303,24 @@ class Main(QMainWindow):
         tb.addStretch(1)
         tb.addWidget(self.buf_lbl)
         outer.addLayout(tb)
+        # протокол upstream: налаштування осцилографа лише кроками, як кнопками приладу
+        self.up_row = QWidget()
+        ur = QHBoxLayout(self.up_row)
+        ur.setContentsMargins(0, 0, 0, 0)
+        ur.setSpacing(4)
+        ur.addWidget(T.muted("Прошивка upstream:"))
+        for text, fn in (("Розгортка −", lambda: self.up_job(lambda d: d.scope_timebase(-1))),
+                         ("Розгортка +", lambda: self.up_job(lambda d: d.scope_timebase(1))),
+                         ("CH1 В/под −", lambda: self.up_job(lambda d: d.scope_vdiv(0, -1))),
+                         ("CH1 В/под +", lambda: self.up_job(lambda d: d.scope_vdiv(0, 1))),
+                         ("CH2 В/под −", lambda: self.up_job(lambda d: d.scope_vdiv(1, -1))),
+                         ("CH2 В/под +", lambda: self.up_job(lambda d: d.scope_vdiv(1, 1)))):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            ur.addWidget(b)
+        ur.addStretch(1)
+        self.up_row.hide()
+        outer.addWidget(self.up_row)
 
         body = QHBoxLayout()
         body.setSpacing(8)
@@ -2007,7 +2054,12 @@ class Main(QMainWindow):
                 tiles["freq"].set(*T.si(m["freq"], "Гц", 4))
             else:
                 tiles["freq"].set("---")
-        if d and d.get("valid"):
+        if d and d.get("upstream"):
+            for i in range(2):
+                self.meas_heads[i][0].setText("(%s/под)" % d["channels"][i].get("vdiv_label", ""))
+            self.buf_lbl.setText("upstream: %d видимих точок, розгортка %s/под, %s" % (
+                d["count"], d.get("timebase") or "?", "іде" if d.get("running") else "стоп"))
+        elif d and d.get("valid"):
             sr = self.scope_view.sample_rate()
             num, unit = T.si(sr, "Виб/с", 3) if sr else ("-", "")
             self.buf_lbl.setText("Буфер: %d точок   АЦП: %s %s" % (d["count"], num, unit))
@@ -2952,6 +3004,47 @@ class Main(QMainWindow):
         fw = info.get("fw") or ""
         self.dev_lbl.setText("FNIRSI 2C23T · %s%s" % (parts[2] if len(parts) > 2 else "", ("  ·  " + fw) if fw else ""))
         self.status_line.set_part(self.status_line.fw, ("FW " + fw.rsplit("-", 1)[-1]) if fw else "")
+        self.set_upstream_ui(info.get("protocol") == "upstream")
+        if self.upstream:
+            self.dev_lbl.setText("FNIRSI 2C23T · прошивка upstream %s · обмежений режим" % fw)
+            self.dev_lbl.setToolTip(
+                "Прошивка без протоколу форку: доступні мультиметр, генератор, кнопки, осцилограф (300 точок, "
+                "налаштування кроками). Немає: повного буфера, налаштувань осцилографа, рецептів, дзеркала, журналу.")
+            self.status_line.showMessage("Прошивка upstream: обмежений режим", 10000)
+            self.sync_upstream_mode()
+
+    upstream = False
+    UP_TAB_MODES = {"scope": "SCOPE", "dmm": "DMM", "gen": "GEN"}
+
+    def set_upstream_ui(self, on):
+        """Протокол upstream: вимкнути те, чого в ньому немає, показати кроки осцилографа."""
+        self.upstream = on
+        why = "Недоступно з прошивкою upstream (потрібен протокол форку)" if on else ""
+        widgets = (self.read_btn, self.show_all, self.side_stack, self.r_apply, self.screen_on, self.log_on)
+        if not hasattr(self, "_tips"):
+            self._tips = [w.toolTip() for w in widgets]
+        for w, tip in zip(widgets, self._tips):
+            w.setEnabled(not on)
+            w.setToolTip(why or tip)
+        if not on:
+            self.dev_lbl.setToolTip("")
+        if on and self.show_all.isChecked():
+            self.show_all.setChecked(False)
+        self.up_row.setVisible(on)
+
+    def up_job(self, fn):
+        if self.worker and self.upstream:
+            self.worker.submit(fn)
+
+    def sync_upstream_mode(self):
+        """У протоколі upstream дані йдуть лише з активного режиму: перемкнути прилад під вкладку."""
+        if not (self.upstream and self.worker):
+            return
+        keys = [k for _t, k in self.TABS]
+        i = self.tabs.currentIndex()
+        mode = self.UP_TAB_MODES.get(keys[i]) if 0 <= i < len(keys) else None
+        if mode:
+            self.worker.submit(lambda dev, m=mode: dev.set_mode(m))
 
     def toggle(self):
         if self.worker:
@@ -2990,6 +3083,7 @@ class Main(QMainWindow):
             self.worker = None
             self.log_line("--- відключено")
         self.set_conn_ui(False)
+        self.set_upstream_ui(False)
         self.status_line.set_connected(False)
         self.status_line.showMessage("Не підключено")
 
