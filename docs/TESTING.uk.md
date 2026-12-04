@@ -54,8 +54,15 @@ python -m ziglang cc -std=c11 -O1 -Isrc -DHW_TARGET_HW40=1 tests/contact_beep.c 
 | `tests/remote.c` | протокол COM: усі команди й відповіді | проходить |
 | `tests/debuglog.c` | кільцевий журнал подій | проходить |
 | `tests/contact_beep.c` | писк прозвонки (u17) на картині пачок PC9 з журналу u16 | проходить |
-| `tests/dmm.c` (з upstream) | розбір кадрів мультиметра | у нашій збірці zig падає з помилкою адресування - так само й на вихідниках u15, причину не розібрано |
-| інші тести upstream (`make test`, clang) | - | у цьому форку **не перевірено** |
+| `tests/dmm.c` (з upstream) | розбір кадрів мультиметра | проходить (очікувана таблиця команд тепер має CONT = команда діода, як з u16) |
+| усі хост-тести (`make test`) | тести upstream і форку, обидві розкладки плат | проходять із zig (`-UNDEBUG`) і з gcc + `-fsanitize=address,undefined`; CI на GitHub запускає їх із clang при кожному push |
+
+Усі хост-тести разом (`-UNDEBUG` потрібен: `zig cc -O2` сам вмикає `NDEBUG`, і тоді `assert` зникають):
+
+```sh
+make -k test CLANG="python3 -m ziglang cc" \
+  HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
+```
 
 Повна прошивка: `tools/build_hw4.sh` - результат має збігатися з SHA256 релізу.
 

@@ -1,5 +1,5 @@
 PROJECT := f2c23t_hello
-VERSION ?= v2026.10.1-u2
+VERSION ?= $(shell sed -n 's/^#define FIRMWARE_VERSION_TEXT "\(.*\)"/\1/p' src/ui.c)
 BUILD_ROOT ?= build
 BUILD ?= $(BUILD_ROOT)
 DIST ?= dist

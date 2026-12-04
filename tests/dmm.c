@@ -89,7 +89,7 @@ static void test_stock_decoding(void) {
 
     static const uint8_t commands[] = {
         0x14, 0x0C, 0x0D, 0x0B, 0x0E, 0x0A, 0x13,
-        0x12, 0x12, 0x10, 0x11, 0x15, 0x16,
+        0x0E, 0x12, 0x10, 0x11, 0x15, 0x16, // CONT uses the diode command (u16)
     };
     assert(sizeof(commands) == sizeof(dmm_mode_command));
     assert(memcmp(commands, dmm_mode_command, sizeof(commands)) == 0);

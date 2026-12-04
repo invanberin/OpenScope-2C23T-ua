@@ -55,8 +55,15 @@ python -m ziglang cc -std=c11 -O1 -Isrc -DHW_TARGET_HW40=1 tests/contact_beep.c 
 | `tests/remote.c` | COM protocol: all commands and replies | passes |
 | `tests/debuglog.c` | event-log ring buffer | passes |
 | `tests/contact_beep.c` | continuity beep (u17) on the PC9 burst pattern from a u16 log | passes |
-| `tests/dmm.c` (upstream) | DMM frame decoding | crashes with a segmentation fault in our zig build - also on the u15 sources; not investigated |
-| other upstream tests (`make test`, clang) | - | **not verified** in this fork |
+| `tests/dmm.c` (upstream) | DMM frame decoding | passes (the expected command table now has CONT = diode command, as since u16) |
+| all host tests (`make test`) | upstream and fork tests, both board layouts | pass with zig (`-UNDEBUG`) and with gcc + `-fsanitize=address,undefined`; GitHub CI runs them with clang on every push |
+
+All host tests at once (`-UNDEBUG` is needed: `zig cc -O2` defines `NDEBUG`, which removes the `assert`s):
+
+```sh
+make -k test CLANG="python3 -m ziglang cc" \
+  HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
+```
 
 Full firmware: `tools/build_hw4.sh` - the result must match the release SHA256.
 

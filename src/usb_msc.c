@@ -360,13 +360,21 @@ static volatile uint8_t cdc_dtr;
 static uint8_t cdc_line_coding[7] = {0x00, 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08}; // 115200 8N1
 
 static uint32_t irq_save(void) {
+#if defined(__thumb__)
     uint32_t primask;
     __asm__ volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask) :: "memory");
     return primask;
+#else
+    return 0; // host tests: no interrupts
+#endif
 }
 
 static void irq_restore(uint32_t primask) {
+#if defined(__thumb__)
     __asm__ volatile("msr primask, %0" :: "r"(primask) : "memory");
+#else
+    (void)primask;
+#endif
 }
 
 static uint16_t cdc_rx_free(void) {
