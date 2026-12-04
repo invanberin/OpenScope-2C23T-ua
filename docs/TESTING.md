@@ -1,0 +1,97 @@
+# Testing the u2.0 branch
+
+Українською: [TESTING.uk.md](TESTING.uk.md).
+
+Statuses: **verified**, **partial**, **failure**, **not tested**. State as of 2026-12-04.
+
+> **The u2.0 branch has not been run on an instrument yet.** Only what needs no device has been checked:
+> firmware host tests, the build, the desktop client's tests, and the client against the device simulator
+> and synthetic signals. Everything marked "not tested" below waits for a device — your report helps a lot
+> (see [How to report](#how-to-report)).
+
+## 1. Checked without a device
+
+| What | How | Status |
+|---|---|---|
+| Upstream and fork host tests (39 programs + `tests/i18n`) | `make test` with zig and `-Werror`, for HW4.0 and older boards | pass (without `-fsanitize`: zig has none; GitHub CI runs upstream's full flags) |
+| Protocol, event log, continuity tests | `tests/remote.c`, `tests/debuglog.c`, `tests/contact_beep.c` | pass |
+| Zero calibration via `CAL:ZERO` | `tests/scope_measurements.c`: start codes, before/after, noise, cancel | passes |
+| HW4.0 build | `tools/build_hw4.sh` | 235,062 B, fits |
+| Older boards (&lt;HW4.0) build | same build with the `release-lt-hw4` layout | 223,823 of 229,376 B (97.6 %); not tested on a device and not published |
+| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py` | pass |
+| Client look | window screenshots with the simulator and synthetic frames (UART 115200, I2C 100 kHz, SPI) | checked by eye |
+
+Running the host tests (Linux, no clang):
+
+```sh
+pip install ziglang==0.13.0
+make -k test CLANG="python3 -m ziglang cc" \
+  HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
+cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode; do python3 $t.py; done
+```
+
+`-UNDEBUG` is needed: `zig cc -O2` defines `NDEBUG` by itself, which removes the tests' `assert`s.
+
+## 2. On-device test plan
+
+Needed: FNIRSI 2C23T **HW V0.4** flashed with u2.0 (`F2C23T-v2026.12.4-u2.0-HW4.0-08007000.bin`), a USB cable.
+For the P tests: a signal source (the built-in generator through a probe into CH1 will do) and, for the
+decoders, any board with UART / I2C / SPI (Arduino, a USB-UART adapter, an I2C sensor).
+
+### Firmware
+
+| # | Steps | Expected | Status |
+|---|---|---|---|
+| U1 | Flash over IAP, switch on | no white screen; the card at the bottom right of Settings shows `v2026.12.4-u2.0` | not tested |
+| U2 | Settings → Language → UA, walk every screen: multimeter (all modes), scope (menus, trigger, Math, FFT, Bode), generator (all waves, sweep), settings, dialogs (reset, backup) | Ukrainian text never overflows cards or keys; ’ is drawn | not tested |
+| U3 | Language UA → power off and on | language kept | not tested |
+| U4 | Settings → USB: DISK+COM, COM, DISK (2 s between changes) | DISK+COM: disk and port (`2E3C:5720`); COM: port only (`2E3C:5722`, "OpenScope COM"); DISK: disk only (`2E3C:5723`). Re-enumeration ~1.2 s after the last press | not tested |
+| U5 | USB mode → power off and on | mode kept | not tested |
+| U6 | Settings grid: physical UP/DOWN | the cursor moves the way pressed | not tested |
+| U7 | Scope, long `CH1` → Trace averaging 4 / 16 / 64, open input | less noise; `AVG N` in the status bar; without trigger the pill turns amber and the frame is held | not tested |
+| U8 | Averaging 64, change V/div, time/div; switch to ROLL, XY, FREE | averaging restarts; off in ROLL / XY / FREE | not tested |
+| U9 | Multimeter → continuity: 5 short contacts, then hold 2–3 s | exactly one beep per contact; continuous beep while held | not tested |
+| U10 | Inputs to GND, long `AUTO` in the scope | "Baseline saved."; zero on every V/div within ±1 count | not tested |
+| U11 | 30 min: client connected, screen mirror, averaging 64 | no hang or reset (~14 KB stack headroom) | not tested |
+
+### Desktop client and protocol
+
+| # | Steps | Expected | Status |
+|---|---|---|---|
+| P1 | `openscope_gui.py` in DISK+COM and in COM mode | port picked automatically, "Connected" | not tested |
+| P2 | `python autotest.py` (client closed) | report without "НІ" except known ones; averaging checks "ПРОП" (cannot be switched from the PC) | not tested |
+| P3 | `python calibrate_zero.py`, inputs open or grounded | before/after for 9 ranges, summary within ±1 count | not tested |
+| P4 | Log tab: switch modes, press keys, change USB mode | records for mode, key events, "USB mode applied" | not tested |
+| P5 | Client closed — connect FNIRSI 2C23T Studio or another upstream tool | upstream telemetry works as in v2026.12.4 | not tested |
+| P6 | Time cursors on a 1 kHz sine: X1 and X2 on adjacent edges | 1/ΔX ≈ 1 kHz | not tested |
+| P7 | Spectrum: 1 kHz sine, then square; Hann and flat-top windows | peak at 1 kHz; odd harmonics for the square; flat-top peak amplitude within ±1 % | not tested |
+| P8 | UART decoder: USB-UART adapter → CH1, 9600 and 115200 baud, a line of text | text matches; "Auto" finds the rate | not tested |
+| P9 | I2C decoder: SCL → CH1, SDA → CH2, any sensor | address and bytes as the board's program sends, ACK | not tested |
+| P10 | SPI decoder: SCK → CH1, MOSI → CH2 | bytes as the board's program sends | not tested |
+| P11 | Same client with firmware u17 (branch hw-v0.4) | works as before | not tested |
+
+## 3. Known limits
+
+- Tests with `-fsanitize=address,undefined` were not run locally (zig lacks them); GitHub CI runs them.
+- The decoders see one 2048-sample frame on two channels: SPI has no CS line, words are split by clock
+  pauses. A bit needs at least 3 samples — look at fast buses with a shorter timebase.
+- The older-board (&lt;HW4.0) build is not published: there is nothing to test it on.
+
+## How to report
+
+Preferably [GitHub Issues](https://github.com/invanberin/OpenScope-2C23T-ua/issues) of this fork, template
+"Test report / Звіт про тест" (for the tables above) or "Bug report" (for a failure). Successes help too:
+"U4 — verified, all as described" is a report.
+
+Include:
+- the test number (U1…, P1…) and the result: yes / no / partly, and what you saw;
+- the hardware revision (HW V0.4?), the version from the Settings screen and the SHA256 of the flashed file;
+- the USB mode and the PC's OS;
+- for a failure: steps to reproduce, the device log (`pc-client/журнали/прилад-*.log` or `LOG?`), `DIAG?`
+  output, a photo or screenshot (PNG button on the "Екран і кнопки" tab).
+
+> **Before posting**, review logs and screenshots: they can contain your user name in paths, port names and
+> times.
+
+Problems that upstream has without the fork's changes are better reported to
+[rosenrot00/OpenScope-2C23T](https://github.com/rosenrot00/OpenScope-2C23T/issues).

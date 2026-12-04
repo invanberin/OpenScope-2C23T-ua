@@ -1,3 +1,40 @@
+# OpenScope-2C23T-ua — branch `u2.0`
+
+Fork of [rosenrot00/OpenScope-2C23T](https://github.com/rosenrot00/OpenScope-2C23T) for the **FNIRSI 2C23T**.
+This branch puts the fork's additions (Ukrainian interface, USB modes, trace averaging, its own COM protocol
+and the desktop client) on top of upstream release **v2026.12.4**. The older fork line, based on upstream
+`7dcf996`, is the default branch [`hw-v0.4`](https://github.com/invanberin/OpenScope-2C23T-ua/tree/hw-v0.4).
+
+Українською: [README.uk.md](README.uk.md).
+
+> ## ⚠ Not tested on a real device
+> As of 2026-12-04 **nothing in this branch has been run on an instrument.** The host tests and the
+> firmware builds pass; the instrument itself has not been flashed with it. Use it only if you are ready to
+> go back to another firmware over IAP. The bootloader (`0x08000000`–`0x08006FFF`) is never touched.
+> Only **HW V0.4** (HW4.0 build, app at `0x08007000`) is targeted by this fork.
+>
+> **Please report what you find** — failures and successes alike: see
+> [docs/TESTING.md](docs/TESTING.md#how-to-report).
+
+| Area | Change on top of upstream v2026.12.4 | On a device |
+|---|---|---|
+| Language | Ukrainian interface (Settings → Language EN/UA); Cyrillic added to upstream's Inter fonts | not tested |
+| USB | Settings → USB: DISK+COM (upstream's USB ID `2E3C:5720`), COM only (`2E3C:5722`), DISK only (`2E3C:5723`); re-enumerates 1.2 s after the last change | not tested |
+| Scope | Trace averaging Off / 4 / 16 / 64 triggered frames (Analytical / Math menu, long `CH1`), `AVG` pill in the status bar | not tested |
+| Keys | UP/DOWN direction in the settings grid on HW V0.4 | not tested on this branch |
+| Timing | `delay_ms(1)` lasts 1 ms on HW4.0 | not tested on this branch |
+| Multimeter | Continuity: one beep per contact | not tested |
+| PC protocol | The fork's text protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)) next to upstream's own CDC commands | not tested |
+| Diagnostics | Device event log (`LOG?`), loop and clock timing (`DIAG?`) | not tested |
+| Calibration | `CAL:ZERO` over COM starts upstream's baseline calibration (same as a long `AUTO`) | not tested |
+| PC client | [`pc-client/`](pc-client): works with u17 and u2.0; scope cursors, spectrum (FFT), UART / I2C / SPI decoders | simulator and synthetic signals only |
+
+Building: `tools/build_hw4.sh` (zig 0.13.0) or upstream's `make release`. Tests: [docs/TESTING.md](docs/TESTING.md).
+
+The upstream README follows unchanged.
+
+---
+
 # F2C23T Custom Firmware
 
 Custom firmware for the F2C23T handheld multimeter, oscilloscope, and signal generator.
