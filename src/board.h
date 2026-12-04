@@ -11,8 +11,10 @@ enum {
     KEY_MENU  = 1u << 5,
     KEY_LEFT  = 1u << 6,
     KEY_RIGHT = 1u << 7,
-    KEY_UP    = 1u << 8,
-    KEY_DOWN  = 1u << 9,
+    // On HW V0.4 (checked with an on-device event log) KEY_UP comes from the physical DOWN key and
+    // KEY_DOWN from UP. The UI handlers already treat them this way; new handlers must too.
+    KEY_UP    = 1u << 8,   // physical DOWN
+    KEY_DOWN  = 1u << 9,   // physical UP
     KEY_OK    = 1u << 10,
     KEY_CH1   = 1u << 11,
     KEY_CH2   = 1u << 12,

@@ -10248,13 +10248,15 @@ static void ui_handle_menu_keys(uint32_t events) {
         ui_render();
         return;
     }
+    // KEY_UP is reported by the physical DOWN key and KEY_DOWN by UP (see board.h), like everywhere
+    // else in the UI. With two settings rows both directions reach the same row, so it does not show.
     if (events & KEY_UP) {
-        settings_move_vertical(-1);
+        settings_move_vertical(1);
         ui_render();
         return;
     }
     if (events & KEY_DOWN) {
-        settings_move_vertical(1);
+        settings_move_vertical(-1);
         ui_render();
         return;
     }
