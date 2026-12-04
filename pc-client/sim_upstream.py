@@ -33,6 +33,37 @@ def bmp565(w=320, h=240):
     return head + b"".join(rows)
 
 
+def _label_ns(label):
+    mult = {"N": 1, "U": 1e3, "M": 1e6, "S": 1e9}
+    return float(label[:-1]) * mult[label[-1]]
+
+
+def _label_mv(label):
+    return float(label[:-1]) * (1 if label[-1] == "M" else 1000)
+
+
+def gen_wave(st):
+    """300 точок CH1 з виходу генератора: прямокутник (форма 1) або синус, 0...амплітуда, фронт ~3 %."""
+    _run, freq, wave, amp10 = st["gen"]
+    duty = st["duty"]
+    period_ns = _label_ns(TB[st["tb"]]) / 25
+    k = 20000.0 / 754.0 / _label_mv(VDIV[st["vdiv"][0]]) * 1000.0
+    amp = amp10 / 10.0
+    per = 1e9 / max(freq, 1)
+    edge = per * 0.03
+    out = []
+    for i in range(300):
+        t = (i * period_ns) % per
+        if wave == 1:
+            hi = per * duty / 100.0
+            v = (amp * t / edge if t < edge else amp if t < hi else
+                 amp * (1 - (t - hi) / edge) if t < hi + edge else 0.0)
+        else:
+            v = amp / 2 * (1 + math.sin(2 * math.pi * t / per))
+        out.append("%02X" % max(0, min(255, int(round(128 + v * k)))))
+    return "".join(out)
+
+
 def start(disk=None):
     """disk - тека, що вдає диск приладу: SHOT пише туди IMG_NN.BMP."""
     master, slave = pty.openpty()
@@ -124,9 +155,15 @@ def start(disk=None):
                 send("$DMM,%s,%.3f,V,OK" % (st["dmm"], 4.985 + 0.05 * math.sin(n / 5)))
                 time.sleep(0.3)
             elif st["mode"] == "SCOPE":
-                send("$SCOPE,%s,%s,%s,1000,2900,0,0,%d,1,1" % (TB[st["tb"]], VDIV[st["vdiv"][0]],
-                                                             VDIV[st["vdiv"][1]], st["run"]))
-                w1 = "".join("%02X" % int(128 + 100 * math.sin(i / 25 * 2 * math.pi / 4 + n / 3)) for i in range(300))
+                g = st["gen"]
+                f1, vpp1 = (g[1], g[3] * 100) if g[0] else (1000, 2900)
+                send("$SCOPE,%s,%s,%s,%d,%d,0,0,%d,1,1" % (TB[st["tb"]], VDIV[st["vdiv"][0]],
+                                                         VDIV[st["vdiv"][1]], f1, vpp1, st["run"]))
+                if g[0]:                                # генератор увімкнено: на CH1 - його вихід (петля щупом)
+                    w1 = gen_wave(st)
+                else:
+                    w1 = "".join("%02X" % int(128 + 100 * math.sin(i / 25 * 2 * math.pi / 4 + n / 3))
+                                 for i in range(300))
                 w2 = "".join("%02X" % (128 + (40 if (i // 37) % 2 else -40)) for i in range(300))
                 send("$WAVE,1," + w1)
                 send("$WAVE,2," + w2)

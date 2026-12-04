@@ -75,7 +75,8 @@ folder is not writable: `%LOCALAPPDATA%\2C23T-Control` (Windows) or `~/.local/sh
 
 ## Scripts
 
-Not part of the packaged program; run them from source: `autotest.py` (tests without probes),
+Not part of the packaged program; run them from source: `test_session.py` (guided on-device test session, see
+`docs/TESTING.md`), `autotest.py` (tests without probes),
 `calibrate_zero.py` (zero calibration), `probe_tests.py` (tests with probes), `scpi_demo.py`.
 
 GPL-3.0, no warranty.

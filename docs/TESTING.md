@@ -38,6 +38,23 @@ Needed: FNIRSI 2C23T **HW V0.4** flashed with u2.0 (`F2C23T-v2026.12.4-u2.0-HW4.
 For the P tests: a signal source (the built-in generator through a probe into CH1 will do) and, for the
 decoders, any board with UART / I2C / SPI (Arduino, a USB-UART adapter, an I2C sensor).
 
+**Easiest: the guided session** `pc-client/test_session.py` (close 2C23T Control first):
+
+```
+cd pc-client
+python3 test_session.py
+```
+
+It asks which firmware is flashed (u2.0, u17 or plain upstream) and walks through the tables below. It does and
+checks whatever it can by itself: switches modes, sets up the scope and generator, reads the device log (which
+tells physical keys from PC key presses and records every continuity beep with its duration, applied USB modes
+and restarts), computes measurements and the spectrum from the capture, runs `autotest.py`. The person only does
+physical actions (press a key, switch USB, connect a probe, power-cycle) and answers yes/no where something has
+to be seen or heard. Any step can be skipped ("п"), the session stopped ("в") and resumed later, also after
+reflashing another version. The result is a `журнали/перевірка-<date-time>/` folder with `звіт.md` (a table for
+an issue), screenshots, CSV captures, and a `.zip` to attach. The wizard itself is tested only against simulators.
+The prompts are in Ukrainian.
+
 ### Firmware
 
 | # | Steps | Expected | Status |

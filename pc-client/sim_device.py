@@ -2,6 +2,44 @@
 import os, pty, threading, struct, math
 MUTE = threading.Event()   # while set the simulated device stays silent
 
+TB_NS = [50, 100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6, 2e6, 5e6, 1e7, 2e7, 5e7,
+         1e8, 2e8, 5e8, 1e9, 2e9, 5e9, 1e10]
+VDIV_MV = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000]
+
+
+def gen_capture(state):
+    """SCOPE:ALL? з виходом генератора на CH1: прямокутник (форма 1) або синус, 0...амплітуда,
+    фронт ~3 % періоду; розгортка й В/под - з налаштувань осцилографа."""
+    run, wave, freq, duty, amp10 = state["gen"]
+    cfg = state["cfg"]
+    period_ns = int(TB_NS[cfg[0]] / 25)
+    vdiv = VDIV_MV[cfg[8]]
+    amp = amp10 / 10.0
+    k = 20000.0 / 754.0 / vdiv * 1000.0          # відліків на вольт
+    per = 1e9 / max(freq, 1)
+    edge = per * 0.03
+    c1 = bytearray()
+    for i in range(2048):
+        t = (i * period_ns) % per
+        if wave == 1:
+            hi = per * duty / 100.0
+            if t < edge:
+                v = amp * t / edge
+            elif t < hi:
+                v = amp
+            elif t < hi + edge:
+                v = amp * (1 - (t - hi) / edge)
+            else:
+                v = 0.0
+        else:
+            v = amp / 2 * (1 + math.sin(2 * math.pi * t / per))
+        c1.append(max(0, min(255, int(round(128 + v * k)))))
+    c2 = bytes(128 for _ in range(2048))
+    head = "BIN,SCOPEALL,4096,1,0,2048,%d,7,1,%d,1,1,%d,1,%d,%d,128,128,874,300,1024\n" % (
+        period_ns, vdiv, VDIV_MV[cfg[13]], min(c1), max(c1))
+    return head.encode() + bytes(c1) + c2 + b"\n"
+
+
 def start():
     master, slave = pty.openpty()
     stop = threading.Event()
@@ -49,10 +87,17 @@ def start():
                     c2 = bytes(128 for _ in range(300))
                     out = b"BIN,SCOPE,600,1,0,300,800,7,1,1000,1,0,500,1\n" + c1 + c2 + b"\n"
                 elif cmd == "SCOPE:ALL?":
-                    c1 = bytes(int(128 + 100 * math.sin(i / 20)) for i in range(2048))
-                    c2 = bytes(int(128 + 40 * (1 if (i // 37) % 2 else -1)) for i in range(2048))
-                    out = (b"BIN,SCOPEALL,4096,1,0,2048,800,7,1,1000,1,1,500,1,28,228,88,168,874,300,1024\n"
-                           + c1 + c2 + b"\n")
+                    if state["gen"][0]:            # генератор увімкнено: на CH1 - його вихід (петля щупом)
+                        out = gen_capture(state)
+                    else:
+                        c1 = bytes(int(128 + 100 * math.sin(i / 20)) for i in range(2048))
+                        c2 = bytes(int(128 + 40 * (1 if (i // 37) % 2 else -1)) for i in range(2048))
+                        out = (b"BIN,SCOPEALL,4096,1,0,2048,800,7,1,1000,1,1,500,1,28,228,88,168,874,300,1024\n"
+                               + c1 + c2 + b"\n")
+                elif cmd == "VER?":
+                    out = b"VER,v2026.12.4-u2.0\n"
+                elif cmd == "SETTINGS?":
+                    out = b"SETTINGS,1,2,0,0,1,1,0\n"
                 elif cmd == "LOG?":
                     state["n"] += 1
                     t = 1000 * state["n"]
