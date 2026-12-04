@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
                              QSpinBox, QStackedWidget, QTabBar, QTabWidget, QToolButton, QTreeWidget,
                              QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import bus_decode as BD
 import openscope_link as link
 import presets as recipes
 import scope_math as SM
@@ -249,6 +250,9 @@ class ScopeView(QWidget):
         self.cur_y = [0.3, 0.7]
         self.drag = None
         self.grid = None
+        # підписи декодера: [{'start', 'end' (None - позначка в точці), 'text', 'short', 'color'}],
+        # позиції - номери точок буфера
+        self.annotations = []
 
     def set_data(self, d):
         self.data = d
@@ -373,6 +377,50 @@ class ScopeView(QWidget):
         v = [(z - (gy + gh * f)) / (gh / 8) * vdiv for f in self.cur_y]
         return [("CH%d  Y1 %s   Y2 %s" % (i + 1, volts_text(v[0]), volts_text(v[1])), T.CH[i]),
                 ("ΔY %s" % volts_text(v[0] - v[1]), T.CH[i])]
+
+    def draw_annotations(self, p, gx, gy, gw, gh):
+        """Смуга з декодованими байтами над нижнім краєм сітки."""
+        rng = self.shown()
+        if not rng:
+            return
+        s0, cnt = rng
+        band_y, band_h = gy + gh - 42, 18
+        p.setFont(T.mono(10, True))
+        fm = p.fontMetrics()
+
+        def x_of(pos):
+            return gx + gw * (pos - s0) / (cnt - 1)
+
+        for a in self.annotations:
+            col = QColor(a["color"])
+            if a.get("end") is None:                # START / STOP: вертикальна позначка з літерою
+                x = x_of(a["start"])
+                if not gx <= x <= gx + gw:
+                    continue
+                p.setPen(QPen(col, 1, Qt.PenStyle.DashLine))
+                p.drawLine(int(x), gy, int(x), band_y + band_h)
+                p.setPen(col)
+                p.drawText(int(x) - 8, band_y, 16, band_h, Qt.AlignmentFlag.AlignCenter, a["text"])
+                continue
+            x1, x2 = x_of(a["start"]), x_of(a["end"])
+            if x2 < gx or x1 > gx + gw:
+                continue
+            x1, x2 = max(x1, gx), min(x2, gx + gw)
+            w = x2 - x1
+            if w < 2:
+                continue
+            fill = QColor(col)
+            fill.setAlpha(60)
+            r = QRectF(x1, band_y, w, band_h)
+            p.setPen(QPen(col, 1))
+            p.setBrush(fill)
+            p.drawRoundedRect(r, 3, 3)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for text in (a["text"], a.get("short", "")):
+                if text and fm.horizontalAdvance(text) + 4 <= w:
+                    p.setPen(QColor(T.TEXT_BRIGHT))
+                    p.drawText(r, Qt.AlignmentFlag.AlignCenter, text)
+                    break
 
     def draw_cursors(self, p, gx, gy, gw, gh):
         p.setFont(T.mono(10, True))
@@ -565,6 +613,8 @@ class ScopeView(QWidget):
             txt = "%d точок · %s" % (d["count"], "весь буфер" if self.show_all else "вікно %d" % d["view_count"])
             p.drawText(gx + 6, gy + gh - 6, txt)
 
+        if self.annotations:
+            self.draw_annotations(p, gx, gy, gw, gh)
         if self.cursor_mode:
             self.draw_cursors(p, gx, gy, gw, gh)
 
@@ -1212,7 +1262,11 @@ class Main(QMainWindow):
         self.fft_btn.setCheckable(True)
         self.fft_btn.setToolTip("Спектр обох каналів з усього буфера захоплення (2048 точок)")
         self.fft_btn.toggled.connect(self.on_fft_toggled)
-        for w in (self.run_btn, auto, self.read_btn, self.show_all, self.cursor_box, self.fft_btn):
+        self.dec_btn = QPushButton("Декодер")
+        self.dec_btn.setCheckable(True)
+        self.dec_btn.setToolTip("Розібрати UART, I2C або SPI з осцилограми (увесь буфер, 2048 точок)")
+        self.dec_btn.toggled.connect(self.on_dec_toggled)
+        for w in (self.run_btn, auto, self.read_btn, self.show_all, self.cursor_box, self.fft_btn, self.dec_btn):
             if w in (self.read_btn, self.cursor_box):
                 tb.addSpacing(8)
             tb.addWidget(w)
@@ -1228,6 +1282,7 @@ class Main(QMainWindow):
         self.scope_view = ScopeView()
         left.addWidget(self.scope_view, 3)
         left.addWidget(self.build_fft_box(), 2)
+        left.addWidget(self.build_dec_box())
 
         # measurement tiles per channel
         tiles_row = QHBoxLayout()
@@ -1344,6 +1399,225 @@ class Main(QMainWindow):
         self.fft_box.setVisible(False)
         return self.fft_box
 
+    DEC_PROTOCOLS = ["UART", "I2C", "SPI"]
+    UART_FORMATS = [("8N1", 8, "N", 1), ("8E1", 8, "E", 1), ("8O1", 8, "O", 1), ("8N2", 8, "N", 2),
+                    ("7E1", 7, "E", 1)]
+
+    def build_dec_box(self):
+        """Декодер шин під осцилограмою: налаштування, підсумок і список байтів; прихований, поки не ввімкнуто."""
+        self.dec_box = QWidget()
+        v = QVBoxLayout(self.dec_box)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.dec_proto = QComboBox()
+        self.dec_proto.addItems(self.DEC_PROTOCOLS)
+        self.dec_opts = QStackedWidget()
+
+        def page(*widgets):
+            w = QWidget()
+            lay = QHBoxLayout(w)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(6)
+            for x in widgets:
+                lay.addWidget(x)
+            lay.addStretch(1)
+            self.dec_opts.addWidget(w)
+
+        self.dec_uart_ch = QComboBox()
+        self.dec_uart_ch.addItems(["Лінія: CH1", "Лінія: CH2"])
+        self.dec_baud = QComboBox()
+        self.dec_baud.setEditable(True)
+        self.dec_baud.addItems(["Авто"] + [str(b) for b in BD.STANDARD_BAUDS])
+        self.dec_baud.setToolTip("Швидкість, бод. «Авто» - за найкоротшими імпульсами; можна вписати свою")
+        self.dec_fmt = QComboBox()
+        self.dec_fmt.addItems([f[0] for f in self.UART_FORMATS])
+        self.dec_fmt.setToolTip("Біти даних, парність (N - немає, E - парна, O - непарна), стоп-біти")
+        self.dec_inv = QCheckBox("Інверсія")
+        self.dec_inv.setToolTip("Рівень спокою низький (RS-232 після перетворювача без інверсії тощо)")
+        page(self.dec_uart_ch, self.dec_baud, self.dec_fmt, self.dec_inv)
+        self.dec_i2c_map = QComboBox()
+        self.dec_i2c_map.addItems(["SCL = CH1, SDA = CH2", "SCL = CH2, SDA = CH1"])
+        page(self.dec_i2c_map)
+        self.dec_spi_map = QComboBox()
+        self.dec_spi_map.addItems(["Такт = CH1, дані = CH2", "Такт = CH2, дані = CH1"])
+        self.dec_spi_edge = QComboBox()
+        self.dec_spi_edge.addItems(["Біт на зростанні", "Біт на спаді"])
+        self.dec_spi_edge.setToolTip("Режими SPI 0 і 3 - на зростанні, 1 і 2 - на спаді")
+        self.dec_spi_order = QComboBox()
+        self.dec_spi_order.addItems(["Старший біт першим", "Молодший біт першим"])
+        page(self.dec_spi_map, self.dec_spi_edge, self.dec_spi_order)
+        self.dec_thr = QDoubleSpinBox()
+        self.dec_thr.setRange(0.0, 50.0)
+        self.dec_thr.setSingleStep(0.1)
+        self.dec_thr.setDecimals(2)
+        self.dec_thr.setSuffix(" В")
+        self.dec_thr.setSpecialValueText("Поріг: авто")
+        self.dec_thr.setToolTip("Поріг логічного рівня. «Авто» - посередині між мінімумом і максимумом сигналу")
+        row.addWidget(self.dec_proto)
+        row.addWidget(self.dec_opts, 1)
+        row.addWidget(self.dec_thr)
+        v.addLayout(row)
+        self.dec_summary = QLabel("")
+        self.dec_summary.setStyleSheet("font-family:'%s'; font-size:12px;" % T.MONO)
+        self.dec_summary.setWordWrap(True)
+        v.addWidget(self.dec_summary)
+        self.dec_list = QPlainTextEdit()
+        self.dec_list.setReadOnly(True)
+        self.dec_list.setMaximumHeight(110)
+        self.dec_list.setStyleSheet("font-family:'%s'; font-size:12px;" % T.MONO)
+        v.addWidget(self.dec_list)
+        for w in (self.dec_proto, self.dec_uart_ch, self.dec_fmt, self.dec_i2c_map, self.dec_spi_map,
+                  self.dec_spi_edge, self.dec_spi_order):
+            w.currentIndexChanged.connect(self.on_dec_options)
+        self.dec_baud.currentTextChanged.connect(self.on_dec_options)
+        self.dec_inv.toggled.connect(self.on_dec_options)
+        self.dec_thr.valueChanged.connect(self.on_dec_options)
+        self.dec_box.setVisible(False)
+        return self.dec_box
+
+    def on_dec_toggled(self, on):
+        self.dec_box.setVisible(on)
+        self.settings.setValue("scope/dec", on)
+        self.run_decoder(self.scope_view.data)
+
+    def dec_widgets(self):
+        return {"proto": self.dec_proto, "uart_ch": self.dec_uart_ch, "fmt": self.dec_fmt,
+                "i2c_map": self.dec_i2c_map, "spi_map": self.dec_spi_map, "spi_edge": self.dec_spi_edge,
+                "spi_order": self.dec_spi_order}
+
+    def on_dec_options(self, *_):
+        self.dec_opts.setCurrentIndex(self.dec_proto.currentIndex())
+        for key, w in self.dec_widgets().items():
+            self.settings.setValue("scope/dec_" + key, w.currentIndex())
+        self.settings.setValue("scope/dec_baud", self.dec_baud.currentText())
+        self.settings.setValue("scope/dec_inv", self.dec_inv.isChecked())
+        self.settings.setValue("scope/dec_thr", self.dec_thr.value())
+        self.run_decoder(self.scope_view.data)
+
+    def run_decoder(self, d):
+        """Розібрати кадр вибраним декодером: підписи на осцилограмі, підсумок і список."""
+        sv = self.scope_view
+        if not self.dec_box.isVisible():
+            if sv.annotations:
+                sv.annotations = []
+                sv.update()
+            return
+        anns, rows, summary, color = [], [], "", T.TEXT
+        if not d or not d.get("valid"):
+            summary, color = "Немає кадру осцилографа (потрібен режим Y-T).", T.MUTED
+        else:
+            summary, color, anns, rows = self.decode_frame(d)
+        sv.annotations = anns
+        sv.update()
+        self.dec_summary.setText(summary)
+        self.dec_summary.setStyleSheet("color:%s; font-family:'%s'; font-size:12px;" % (color, T.MONO))
+        text = "\n".join(rows)
+        if text != self.dec_list.toPlainText():
+            self.dec_list.setPlainText(text)
+
+    def decode_frame(self, d):
+        per = d["period_ns"]
+        trig = d.get("trig")
+        thr = self.dec_thr.value() or None
+
+        def level(i):
+            ch = d["channels"][i]
+            if not ch["enabled"] or not ch["volts"]:
+                return None, "CH%d вимкнено" % (i + 1)
+            bits, t = BD.digitize(ch["volts"], thr)
+            if bits is None:
+                return None, "CH%d: немає перепадів (розмах замалий)" % (i + 1)
+            if len(set(bits)) < 2:
+                return None, "CH%d: рівень не перетинає поріг %s" % (i + 1, volts_text(t, 3))
+            return bits, None
+
+        def t_txt(pos):
+            t = (pos - (trig if trig is not None else 0)) * per * 1e-9
+            num, unit = T.si(t, "с", 4)
+            return "%10s" % ("%s%s %s" % ("+" if t > 0 else "", num, unit))
+
+        proto = self.DEC_PROTOCOLS[self.dec_proto.currentIndex()]
+        anns, rows = [], []
+        if proto == "UART":
+            ch = self.dec_uart_ch.currentIndex()
+            bits, err = level(ch)
+            if err:
+                return err, T.WARN, [], []
+            inv = self.dec_inv.isChecked()
+            if inv:
+                bits = [1 - b for b in bits]            # далі - як звичайний UART зі спокоєм у «1»
+            txt = self.dec_baud.currentText().strip()
+            auto = not txt.isdigit()
+            baud = BD.estimate_baud(bits, per) if auto else int(txt)
+            if not baud:
+                return "UART: не вдалося визначити швидкість - замало перепадів. Вкажіть швидкість.", T.WARN, [], []
+            name, nbits, parity, stop = self.UART_FORMATS[self.dec_fmt.currentIndex()]
+            r = BD.decode_uart(bits, per, baud, nbits, parity, stop)
+            head = "UART %d бод%s, %s, CH%d" % (baud, " (авто)" if auto else "", name, ch + 1)
+            if r["error"]:
+                return "%s: %s" % (head, r["error"]), T.WARN, [], []
+            text, errors = "", 0
+            for f in r["frames"]:
+                c = BD.ascii_char(f["value"])
+                text += c if c else "·"
+                errors += bool(f["error"])
+                anns.append({"start": f["start"], "end": f["end"], "short": "%02X" % f["value"],
+                             "text": "%02X '%s'" % (f["value"], c) if c else "0x%02X" % f["value"],
+                             "color": T.BAD if f["error"] else T.GOOD})
+                rows.append("%s  0x%02X  %3d  %s%s" % (t_txt(f["start"]), f["value"], f["value"],
+                                                       ("'%s'" % c) if c else "   ",
+                                                       ("   помилка: " + f["error"]) if f["error"] else ""))
+            summary = "%s · %.1f точки на біт · байтів %d, з помилками %d" % (head, r["spb"], len(r["frames"]), errors)
+            if text:
+                summary += " · текст: " + text
+            return summary, (T.WARN if errors or r["spb"] < 5 else T.GOOD), anns, rows
+        swap = (self.dec_i2c_map if proto == "I2C" else self.dec_spi_map).currentIndex() == 1
+        a, err_a = level(1 if swap else 0)
+        b, err_b = level(0 if swap else 1)
+        if err_a or err_b:
+            return "%s: %s" % (proto, err_a or err_b), T.WARN, [], []
+        if proto == "I2C":
+            ev = BD.decode_i2c(a, b)
+            nbytes = nack = 0
+            for e in ev:
+                if e["kind"] in ("start", "stop"):
+                    s_or_p = "S" if e["kind"] == "start" else "P"
+                    anns.append({"start": e["pos"], "end": None, "text": s_or_p,
+                                 "color": T.GOOD if s_or_p == "S" else T.BAD})
+                    rows.append("%s  %s" % (t_txt(e["pos"]), "START" if s_or_p == "S" else "STOP"))
+                    continue
+                ack = "ACK" if e["ack"] else "NACK"
+                nack += not e["ack"]
+                if e["kind"] == "addr":
+                    rw = "R" if e["read"] else "W"
+                    anns.append({"start": e["start"], "end": e["end"], "text": "@%02X %s %s" % (e["addr"], rw, ack[0]),
+                                 "short": "@%02X" % e["addr"], "color": T.ACCENT})
+                    rows.append("%s  адреса 0x%02X %s  %s" % (t_txt(e["start"]), e["addr"],
+                                                             "читання" if e["read"] else "запис", ack))
+                else:
+                    nbytes += 1
+                    anns.append({"start": e["start"], "end": e["end"], "text": "%02X %s" % (e["value"], ack[0]),
+                                 "short": "%02X" % e["value"], "color": T.GOOD if e["ack"] else T.WARN})
+                    rows.append("%s  0x%02X  %3d  %s" % (t_txt(e["start"]), e["value"], e["value"], ack))
+            if not ev:
+                return "I2C: START не знайдено в буфері (передача почалась раніше або лінії переплутано)", \
+                    T.WARN, [], []
+            return "I2C · подій %d · байтів даних %d · NACK %d" % (len(ev), nbytes, nack), T.GOOD, anns, rows
+        rising = self.dec_spi_edge.currentIndex() == 0
+        msb = self.dec_spi_order.currentIndex() == 0
+        r = BD.decode_spi(a, b, rising=rising, msb_first=msb)
+        for w in r["words"]:
+            anns.append({"start": w["start"], "end": w["end"], "text": "%02X" % w["value"], "short": "%02X" % w["value"],
+                         "color": T.GOOD})
+            c = BD.ascii_char(w["value"])
+            rows.append("%s  0x%02X  %3d  %s" % (t_txt(w["start"]), w["value"], w["value"], ("'%s'" % c) if c else ""))
+        summary = "SPI · слів %d" % len(r["words"])
+        if r["dropped"]:
+            summary += " · відкинуто неповних бітів %d (слово обрізане краєм буфера або паузою)" % r["dropped"]
+        return summary, (T.GOOD if r["words"] else T.WARN), anns, rows
+
     def on_cursor_mode(self, idx):
         self.scope_view.set_cursor_mode(min(idx, 2), max(idx - 2, 0))
         self.settings.setValue("scope/cursors", idx)
@@ -1381,6 +1655,20 @@ class Main(QMainWindow):
         self.on_fft_options()
         self.cursor_box.setCurrentIndex(num("scope/cursors", self.cursor_box.count()))
         self.fft_btn.setChecked(str(self.settings.value("scope/fft", "false")).lower() == "true")
+        saved = {key: num("scope/dec_" + key, w.count()) for key, w in self.dec_widgets().items()}
+        baud = str(self.settings.value("scope/dec_baud", "Авто"))
+        inv = str(self.settings.value("scope/dec_inv", "false")).lower() == "true"
+        try:
+            thr = float(self.settings.value("scope/dec_thr", 0.0))
+        except (TypeError, ValueError):
+            thr = 0.0
+        for key, w in self.dec_widgets().items():
+            w.setCurrentIndex(saved[key])
+        self.dec_baud.setCurrentText(baud if baud == "Авто" or baud.isdigit() else "Авто")
+        self.dec_inv.setChecked(inv)
+        self.dec_thr.setValue(thr)
+        self.on_dec_options()
+        self.dec_btn.setChecked(str(self.settings.value("scope/dec", "false")).lower() == "true")
 
     def build_export_panel(self):
         f, v = T.panel("Експорт захоплення", T.MODE["scope"])
@@ -1519,6 +1807,7 @@ class Main(QMainWindow):
             tiles["vpp"].label.setText("Vpp" if compact else tiles["vpp"].full_label)
         for head, _state in self.meas_heads:
             head.setVisible(not compact)
+        self.dec_list.setMaximumHeight(64 if compact else 110)   # у вузькому вікні осцилограмі - більше місця
         self.read_btn.setText("Зчитати" if compact else "Зчитати з приладу")
         self.show_all.setText("Весь буфер" if compact else "Весь буфер (2048)")
         self.buf_lbl.setVisible(not compact)
@@ -1694,6 +1983,8 @@ class Main(QMainWindow):
         self.scope_view.set_data(d)
         if self.fft_box.isVisible():
             self.spectrum_view.set_data(d)
+        if self.dec_box.isVisible():
+            self.run_decoder(d)
         cfg = self.cfg_cache["v"] if self.cfg_cache else None
         for i in range(2):
             m = self.scope_view.meas[i]
