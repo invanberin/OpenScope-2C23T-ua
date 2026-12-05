@@ -7,6 +7,9 @@ TB_NS = [50, 100, 200, 500, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6, 2e
 VDIV_MV = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000]
 
 
+RC_FC = 1000.0                # зріз RC-фільтра між CH1 і CH2 у симуляторі, Гц
+
+
 def gen_capture(state):
     """SCOPE:ALL? з виходом генератора на CH1: прямокутник (форма 1) або синус, 0...амплітуда,
     фронт ~3 % періоду; розгортка й В/под - з налаштувань осцилографа."""
@@ -15,10 +18,9 @@ def gen_capture(state):
     period_ns = int(TB_NS[cfg[0]] / 25)
     vdiv = VDIV_MV[cfg[8]]
     amp = amp10 / 10.0
-    k = 20000.0 / 754.0 / vdiv * 1000.0          # відліків на вольт
     per = 1e9 / max(freq, 1)
     edge = per * 0.03
-    c1 = bytearray()
+    v1 = []
     for i in range(2048):
         t = (i * period_ns) % per
         if wave == 1:
@@ -33,11 +35,25 @@ def gen_capture(state):
                 v = 0.0
         else:
             v = amp / 2 * (1 + math.sin(2 * math.pi * t / per))
-        c1.append(max(0, min(255, int(round(128 + v * k)))))
-    c2 = bytes(128 for _ in range(2048))
-    head = "BIN,SCOPEALL,4096,1,0,2048,%d,7,1,%d,1,1,%d,1,%d,%d,128,128,874,300,1024\n" % (
-        period_ns, vdiv, VDIV_MV[cfg[13]], min(c1), max(c1))
-    return head.encode() + bytes(c1) + c2 + b"\n"
+        v1.append(v)
+    # CH2 - вихід RC-фільтра нижніх частот (зріз RC_FC) на виході генератора: для перевірки АЧХ (синус)
+    vdiv2 = VDIV_MV[cfg[13]]
+    g = 1 / math.sqrt(1 + (freq / RC_FC) ** 2)
+    ph = -math.atan(freq / RC_FC)
+    v2 = [amp / 2 * (1 + g * math.sin(2 * math.pi * ((i * period_ns) % per) / per + ph)) if wave != 1 else 0.0
+          for i in range(2048)]
+
+    def counts(vals, vd, dc):
+        if not dc:                                   # AC: без постійної складової (до обмеження АЦП)
+            m = sum(vals) / len(vals)
+            vals = [x - m for x in vals]
+        kk = 20000.0 / 754.0 / vd * 1000.0           # відліків на вольт
+        return bytearray(max(0, min(255, int(round(128 + x * kk)))) for x in vals)
+
+    c1, c2 = counts(v1, vdiv, cfg[9]), counts(v2, vdiv2, cfg[14])
+    head = "BIN,SCOPEALL,4096,1,0,2048,%d,7,1,%d,%d,1,%d,%d,%d,%d,%d,%d,874,300,1024\n" % (
+        period_ns, vdiv, cfg[9], vdiv2, cfg[14], min(c1), max(c1), min(c2), max(c2))
+    return head.encode() + bytes(c1) + bytes(c2) + b"\n"
 
 
 def start():

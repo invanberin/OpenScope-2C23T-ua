@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
 
 import arb_editor
 import arb_wave
+import bode_window
 import dmm_stats
 import bus_decode as BD
 import openscope_link as link
@@ -118,6 +119,7 @@ class Worker(QThread):
     devlog = pyqtSignal(object)
     failed = pyqtSignal(str)
     shot = pyqtSignal(dict)
+    bode = pyqtSignal(dict)
 
     def __init__(self, port):
         super().__init__()
@@ -3053,6 +3055,13 @@ class Main(QMainWindow):
         b.setToolTip("Намалювати або вибрати форму і записати CSV на диск приладу (форма ARBITRARY)")
         b.clicked.connect(self.open_arb_editor)
         wv.addWidget(b)
+        self.bode_btn = QPushButton("АЧХ (діаграма Боде)…")
+        self.bode_btn.setMinimumHeight(36)
+        self.bode_btn.setToolTip("Амплітудно- і фазочастотна характеристика схеми: генератор крокує частотою,\n"
+                                 "CH1 - вхід схеми, CH2 - вихід")
+        self.bode_btn.clicked.connect(self.open_bode)
+        wv.addWidget(self.bode_btn)
+        self.bode_win = None
         wf.setFixedWidth(330)
         lay.addWidget(wf)
 
@@ -3144,6 +3153,14 @@ class Main(QMainWindow):
         self.gen_box = box
         self.update_gen_preview()
         return tab
+
+    def open_bode(self):
+        if self.bode_win is None:
+            self.bode_win = bode_window.BodeWindow(self)
+            if self.worker:
+                self.worker.bode.connect(self.bode_win.on_event)
+        self.bode_win.show()
+        self.bode_win.raise_()
 
     def open_arb_editor(self):
         ed = getattr(self, "arb_editor", None)
@@ -3551,7 +3568,8 @@ class Main(QMainWindow):
         """Протокол upstream: вимкнути те, чого в ньому немає, показати кроки осцилографа."""
         self.upstream = on
         why = "Недоступно з прошивкою upstream (потрібен протокол форку)" if on else ""
-        widgets = (self.read_btn, self.show_all, self.side_stack, self.r_apply, self.screen_on, self.log_on)
+        widgets = (self.read_btn, self.show_all, self.side_stack, self.r_apply, self.screen_on, self.log_on,
+                   self.bode_btn)
         if not hasattr(self, "_tips"):
             self._tips = [w.toolTip() for w in widgets]
         for w, tip in zip(widgets, self._tips):
@@ -3603,6 +3621,8 @@ class Main(QMainWindow):
         self.worker.want_log = self.log_on.isChecked()
         self.worker.failed.connect(self.on_failed)
         self.worker.shot.connect(self.on_shot)
+        if self.bode_win:
+            self.worker.bode.connect(self.bode_win.on_event)
         if self.log_file is None:
             self.open_log_file()
         self.log_line("--- підключення до %s" % port)
@@ -3613,8 +3633,11 @@ class Main(QMainWindow):
 
     def disconnect_dev(self):
         if self.worker:
+            busy = bool(self.bode_win and self.bode_win.running)    # АЧХ доміряє точку й поверне налаштування
+            if self.bode_win:
+                self.bode_win.stop_now()
             self.worker.running = False
-            self.worker.wait(3000)
+            self.worker.wait(12000 if busy else 3000)
             self.worker = None
             self.log_line("--- відключено")
         self.set_conn_ui(False)
@@ -3832,6 +3855,8 @@ class Main(QMainWindow):
     def closeEvent(self, e):
         QApplication.instance().removeEventFilter(self.key_filter)
         self.disconnect_dev()
+        if self.bode_win:
+            self.bode_win.close()
         super().closeEvent(e)
 
 
