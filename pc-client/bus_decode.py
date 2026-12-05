@@ -296,12 +296,14 @@ def decode_onewire(bits, period_ns):
             rom = seq[1:9]
             res["crc"].append("ROM %s: CRC %s" % (" ".join("%02X" % b for b in rom),
                                                    tr("правильний") if crc8_maxim(rom[:7]) == rom[7] else tr("ПОМИЛКА")))
-        for k in range(len(seq) - 9):
-            if seq[k] == 0xBE and len(seq) >= k + 10:
-                pad = seq[k + 1:k + 10]
-                ok = crc8_maxim(pad[:8]) == pad[8]
-                res["crc"].append("scratchpad %s: CRC %s" % (" ".join("%02X" % b for b in pad),
-                                                             tr("правильний") if ok else tr("ПОМИЛКА")))
+        # READ SCRATCHPAD - лише на місці команди функції: після SKIP ROM (CC) або MATCH ROM (55) + 8 байтів ROM.
+        # Байт 0xBE усередині коду ROM чи даних - не команда.
+        k = 1 if seq and seq[0] == 0xCC else 9 if seq and seq[0] == 0x55 else None
+        if k is not None and len(seq) >= k + 10 and seq[k] == 0xBE:
+            pad = seq[k + 1:k + 10]
+            ok = crc8_maxim(pad[:8]) == pad[8]
+            res["crc"].append("scratchpad %s: CRC %s" % (" ".join("%02X" % b for b in pad),
+                                                         tr("правильний") if ok else tr("ПОМИЛКА")))
     if not res["events"]:
         res["error"] = tr("низьких імпульсів не знайдено (лінія не 1-Wire або поріг не той)")
     return res

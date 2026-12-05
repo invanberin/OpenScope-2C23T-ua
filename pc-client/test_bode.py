@@ -41,6 +41,16 @@ for f in B.frequencies(100, 20000, 6):
 fc = B.corner(pts)
 assert fc and abs(fc - 1000) / 1000 < 0.08, fc
 
+# −3 дБ від найбільшого підсилення: фільтр верхніх частот (росте) і з невеликим підйомом на початку
+hp = [{"freq": f, "gain_db": 20 * math.log10((f / 1000) / math.sqrt(1 + (f / 1000) ** 2)), "phase_deg": 0,
+       "a_in": 1, "a_out": 1} for f in B.frequencies(50, 50000, 10)]
+fh = B.corner(hp)
+assert fh and abs(fh - 1000) / 1000 < 0.05, fh
+bump = [dict(q) for q in pts]
+bump[1]["gain_db"] += 0.5                               # невеликий підйом не має зсунути зріз сильно
+assert abs(B.corner(bump) - fc) / fc < 0.15, (B.corner(bump), fc)
+assert B.corner([{"freq": 1, "gain_db": 0.0}, {"freq": 10, "gain_db": -1.0}]) is None
+
 assert B.wrap_deg(190) == -170 and B.wrap_deg(-190) == 170
 assert B.point([0.0] * 2048, [0.0] * 2048, 1000, 1000)["gain_db"] is None
 

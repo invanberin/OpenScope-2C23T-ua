@@ -458,7 +458,6 @@ EN = {
     "завелика частота для осцилографа": "frequency too high for the oscilloscope",
     "не вдалося підібрати В/под або немає даних каналів": "could not pick V/div or no channel data",
     "Помилка: ": "Error: ",
-    "Готово: %d точок%s. Генератор вимкнено, налаштування осцилографа повернуто.": "Done: %d points%s. Generator off, scope settings restored.",
     ", −3 дБ на %s": ", −3 dB at %s",
     "Редактор довільної форми генератора": "Generator arbitrary waveform editor",
     "Готова форма": "Ready-made shape",
@@ -712,4 +711,9 @@ EN = {
     "А": "A",
     "Ом": "Ω",
     "Ф": "F",
+    "сигнал зашкалює на CH%s - зменште амплітуду": "signal clipped on CH%s - lower the amplitude",
+    "Перервано помилкою: %s. Точок: %d": "Stopped by an error: %s. Points: %d",
+    "Зупинено: %d точок": "Stopped: %d points",
+    "Готово: %d точок": "Done: %d points",
+    ". Генератор вимкнено, налаштування осцилографа повернуто.": ". Generator off, scope settings restored.",
 }

@@ -591,11 +591,8 @@ class ScopeView(QWidget):
             if not ref or not ref["show"]:
                 continue
             rd = ref["data"]
-            if live:
-                s0, cnt = self.shown()
-                t0, span = SM.frame_window(d, s0, cnt)
-            else:
-                t0, span = SM.frame_window(rd)
+            win = self.shown() if live else None      # None: живих точок немає (обидва канали вимкнені)
+            t0, span = SM.frame_window(d, *win) if win else SM.frame_window(rd)
             for i in range(2):
                 pts = SM.ref_trace(rd, i, t0, span)
                 if len(pts) < 2:
@@ -1710,7 +1707,8 @@ class Main(QMainWindow):
         self.ref_show[r].blockSignals(True)
         self.ref_show[r].setChecked(True)
         self.ref_show[r].blockSignals(False)
-        if save:
+        if save:                                      # нова опорна (не відновлення при запуску) - показувати
+            self.settings.setValue("scope/ref%d_show" % r, True)
             try:
                 os.makedirs(self.REF_DIR, exist_ok=True)
                 link.save_csv(self.ref_path(r), data, notes=["reference R%d: %s" % (r + 1, label)])
@@ -2793,7 +2791,7 @@ class Main(QMainWindow):
         if "min" in c:
             return "  ≥ %s" % f(c["min"])
         if "near" in c:
-            return "  %s ± %g %%" % (f(c["near"]), c.get("tol_pct", 0))
+            return "  %s ± %g %%" % (f(c["near"]), c.get("tol_pct", 5))       # як у recipes.evaluate
         return ""
 
     def recipe_apply(self):
@@ -3080,6 +3078,7 @@ class Main(QMainWindow):
         self.bode_btn.clicked.connect(self.open_bode)
         wv.addWidget(self.bode_btn)
         self.bode_win = None
+        self.stale_workers = []
         wf.setFixedWidth(330)
         lay.addWidget(wf)
 
@@ -3655,7 +3654,12 @@ class Main(QMainWindow):
             if self.bode_win:
                 self.bode_win.stop_now()
             self.worker.running = False
-            self.worker.wait(12000 if busy else 3000)
+            if not self.worker.wait(12000 if busy else 3000):
+                # потік ще в завданні (повертає налаштування приладу): тримаємо посилання, доки не закінчить, -
+                # знищений робочий QThread валить усю програму
+                w = self.worker
+                self.stale_workers.append(w)
+                w.finished.connect(lambda w=w: self.stale_workers.remove(w) if w in self.stale_workers else None)
             self.worker = None
             self.log_line(tr("--- відключено"))
         self.set_conn_ui(False)
@@ -3695,19 +3699,26 @@ class Main(QMainWindow):
             value = float(d["value"])
         except ValueError:
             return                                   # OL, OPEN, ---- тощо
-        if not d["real"] or self.dmm_pause.isChecked():
+        if not d["real"]:
             return
         now = time.monotonic()
-        if self.dmm_hist and self.dmm_hist[-1][2] != d["unit"]:
-            self.dmm_clear()                         # інша одиниця - починаємо графік заново
-        if self.dmm_t0 is None:
-            self.dmm_t0 = now
         if self.dmm_rel.isChecked():
             if self.dmm_rel_zero is None:
                 self.dmm_rel_zero = value
             value -= self.dmm_rel_zero
             decimals = len(d["value"].split(".")[1]) if "." in d["value"] else 0
             self.reading.setText("Δ %+.*f %s" % (decimals, value, d["unit"]))
+        if self.tol_on.isChecked():                  # і на паузі графіка: запис іде далі, допуск теж
+            ok = self.tol_check(value, d["unit"], now)
+            if self.dmm_recording and self.dmm_rec and self.dmm_rec[-1][2] == d["value"]:
+                self.dmm_rec[-1][5] = ok
+                self.dmm_rec_limits = (self.tol.low, self.tol.high, tr(self.tol_base_unit or ""))
+        if self.dmm_pause.isChecked():
+            return
+        if self.dmm_hist and self.dmm_hist[-1][2] != d["unit"]:
+            self.dmm_clear()                         # інша одиниця - починаємо графік заново
+        if self.dmm_t0 is None:
+            self.dmm_t0 = now
         self.dmm_hist.append((now - self.dmm_t0, value, d["unit"]))
         if len(self.dmm_hist) > 20000:
             del self.dmm_hist[:1000]
@@ -3720,11 +3731,6 @@ class Main(QMainWindow):
         sig = math.sqrt(sum((v - avg) ** 2 for v in vals) / (len(vals) - 1)) if len(vals) > 1 else 0.0
         self.dmm_tiles["sigma"].set("%.3g" % sig, u)
         self.dmm_tiles["n"].set("%d" % len(vals))
-        if self.tol_on.isChecked():
-            ok = self.tol_check(value, d["unit"], now)
-            if self.dmm_recording and self.dmm_rec and self.dmm_rec[-1][2] == d["value"]:
-                self.dmm_rec[-1][5] = ok
-                self.dmm_rec_limits = (self.tol.low, self.tol.high, tr(self.tol_base_unit or ""))
         self.dmm_graph.set_points(self.dmm_hist)
 
     def tol_changed(self, *_):

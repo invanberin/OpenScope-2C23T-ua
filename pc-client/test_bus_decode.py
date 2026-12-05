@@ -165,6 +165,17 @@ assert "ПОМИЛКА" in B.decode_onewire(ow_levels([[0x33] + bad]), 1000)["cr
 assert B.crc8_maxim([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00]) == 0xA2   # приклад з Maxim AN27
 assert B.decode_onewire(ow_levels([[0xCC]], us=2.0), 2000)["transactions"] == [[0xCC]]
 assert B.decode_onewire([1, 0, 1], 10000)["error"]
+# READ SCRATCHPAD (BE) лише на місці команди функції; байт BE у коді ROM - не команда (не хибна «ПОМИЛКА»)
+pad = [0x50, 0x05, 0x4B, 0x46, 0x7F, 0xFF, 0x0C, 0x10]
+pad.append(B.crc8_maxim(pad))
+crc = B.decode_onewire(ow_levels([[0xCC, 0xBE] + pad]), 1000)["crc"]
+assert len(crc) == 1 and crc[0].startswith("scratchpad") and "правильний" in crc[0], crc
+rom_be = [0x28, 0xBE, 0x1F, 0x07, 0x00, 0x00, 0x80]
+rom_be.append(B.crc8_maxim(rom_be))
+crc = B.decode_onewire(ow_levels([[0x55] + rom_be + [0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0]]), 1000)["crc"]
+assert crc == [], crc
+crc = B.decode_onewire(ow_levels([[0x55] + rom_be + [0xBE] + pad]), 1000)["crc"]
+assert len(crc) == 1 and "правильний" in crc[0], crc
 
 # ШІМ 1 кГц 25 %, 1 мкс на точку; серво 50 Гц 1,5 мс, 10 мкс на точку
 pwm = ([0] * 100 + ([1] * 250 + [0] * 750) * 5)[:4900]

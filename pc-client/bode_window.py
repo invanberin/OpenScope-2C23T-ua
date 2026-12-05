@@ -130,7 +130,8 @@ class BodeWindow(QWidget):
         self.resize(900, 620)
         self.points = []
         self.running = False
-        self.cancel = False
+        self.flag = [False]      # [зупинити] - свій для кожного проходу, щоб старий прохід не ожив від нового
+        self.last_error = None
         v = QVBoxLayout(self)
         v.setContentsMargins(8, 8, 8, 8)
         st = main.settings
@@ -214,7 +215,7 @@ class BodeWindow(QWidget):
 
     def start_stop(self):
         if self.running:
-            self.cancel = True
+            self.flag[0] = True
             self.info.setText(tr("Зупиняю після поточної частоти…"))
             return
         w = self.main.worker
@@ -228,14 +229,28 @@ class BodeWindow(QWidget):
         fs = self.freqs()
         self.points = []
         self.plot.set_points([], (fs[0], fs[-1]))
-        self.running, self.cancel = True, False
+        self.running, self.last_error = True, None
+        self.flag = flag = [False]
         self.update_buttons()
         amp = self.amp.value()
-        w.submit(lambda dev: self.job(dev, w, fs, amp))
+        w.submit(lambda dev: self.job(dev, w, fs, amp, flag))
 
     # ------------------------------------------------------------ у потоці Worker
-    def job(self, dev, worker, fs, amp):
+    @staticmethod
+    def _wait(flag, seconds):
+        """Пауза, яку перериває «Зупинити» / від'єднання (на низьких частотах кадр - секунди). True - зупинено."""
+        end = time.monotonic() + seconds
+        while not flag[0]:
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(0.1, left))
+        return True
+
+    def job(self, dev, worker, fs, amp, flag=None):
         emit = worker.bode.emit
+        flag = flag if flag is not None else [False]
+        wait = BodeWindow._wait
         try:
             waves = {n.upper(): i for i, n in dev.gen_waves()}
             sine = waves.get("SINE", 0)
@@ -246,26 +261,28 @@ class BodeWindow(QWidget):
             v[9], v[14] = 0, 0                          # AC: зсув генератора 0...амплітуда не заважає дрібній В/под
             v[4] = 128                                  # рівень тригера - нуль
             for n, f in enumerate(fs):
-                if self.cancel:
+                if flag[0]:
                     break
                 tb, _spp = B.pick_timebase(f)
                 if tb is None:
                     emit({"skip": f, "n": n, "total": len(fs), "why": tr("завелика частота для осцилографа")})
                     continue
                 dev.key("F3_LONG")
-                time.sleep(0.8)
+                wait(flag, 0.8)
                 dev.set_gen(True, sine, f, 50, amp)
-                time.sleep(0.3)
+                wait(flag, 0.3)
                 dev.key("F2_LONG")
-                time.sleep(0.9)
+                if wait(flag, 0.9):
+                    break
                 v[0] = tb
                 frame_s = 2048 * B.sample_ns(tb) * 1e-9
-                pt = None
+                pt, a = None, None
                 locked = set()                          # канал, що зашкалив після зменшення В/под - більше не чіпати
                 lowered = set()
                 for _attempt in range(6):
                     dev.set_scope_cfg(v)
-                    time.sleep(0.4 + 2.5 * frame_s)
+                    if wait(flag, 0.4 + 2.5 * frame_s):
+                        break
                     a = dev.scope_all()
                     change = False
                     for i, idx in ((0, 8), (1, 13)):
@@ -284,6 +301,14 @@ class BodeWindow(QWidget):
                     if not change and a["channels"][0]["volts"] and a["channels"][1]["volts"]:
                         pt = B.point(a["channels"][0]["volts"], a["channels"][1]["volts"], a["period_ns"], f)
                         break
+                if flag[0]:
+                    break
+                clipped = [k + 1 for k, c in enumerate(a["channels"] if a else [])
+                           if c.get("dev_min", 128) <= 2 or c.get("dev_max", 128) >= 253]
+                if pt and clipped:              # найбільша В/под або канал заблоковано, а сигнал усе ще за межами
+                    emit({"skip": f, "n": n, "total": len(fs),
+                          "why": tr("сигнал зашкалює на CH%s - зменште амплітуду") % "+CH".join(map(str, clipped))})
+                    continue
                 emit({"point": pt, "f": f, "n": n, "total": len(fs)} if pt else
                      {"skip": f, "n": n, "total": len(fs), "why": tr("не вдалося підібрати В/под або немає даних каналів")})
         except Exception as e:                       # noqa: BLE001
@@ -298,7 +323,7 @@ class BodeWindow(QWidget):
                 dev.set_scope_cfg(saved)
             except Exception:                        # noqa: BLE001
                 pass
-            emit({"done": True})
+            emit({"done": True, "stopped": flag[0]})
 
     # ------------------------------------------------------------ у потоці GUI
     def on_event(self, e):
@@ -312,19 +337,26 @@ class BodeWindow(QWidget):
             self.info.setText(tr("%d / %d: %s пропущено - %s") % (e["n"] + 1, e["total"],
                                                              " ".join(T.si(e["skip"], tr("Гц"), 3)), e["why"]))
         elif "error" in e:
+            self.last_error = e["error"]
             self.info.setText(tr("Помилка: ") + e["error"])
         elif "done" in e:
             self.running = False
             fc = B.corner(self.points)
-            self.info.setText(tr("Готово: %d точок%s. Генератор вимкнено, налаштування осцилографа повернуто.") % (
-                len(self.points), (tr(", −3 дБ на %s") % " ".join(T.si(fc, tr("Гц"), 3))) if fc else ""))
+            if self.last_error:
+                head = tr("Перервано помилкою: %s. Точок: %d") % (self.last_error, len(self.points))
+            elif e.get("stopped"):
+                head = tr("Зупинено: %d точок") % len(self.points)
+            else:
+                head = tr("Готово: %d точок") % len(self.points)
+            self.info.setText(head + ((tr(", −3 дБ на %s") % " ".join(T.si(fc, tr("Гц"), 3))) if fc else "") +
+                              tr(". Генератор вимкнено, налаштування осцилографа повернуто."))
             self.update_buttons()
         if "point" in e or "skip" in e:
             self.update_buttons()
 
     def stop_now(self):
         """Від'єднання від приладу посеред вимірювання."""
-        self.cancel = True
+        self.flag[0] = True
         if self.running:
             self.running = False
             self.update_buttons()

@@ -1,5 +1,6 @@
 # runtime output of the client and scripts
 журнали/
+опорні/
 openscope_link.log
 __pycache__/
 *.pyc

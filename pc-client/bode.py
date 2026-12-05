@@ -117,16 +117,29 @@ def better_vdiv(idx, vdiv_mv_now, vmin, vmax, clipped):
 
 
 def corner(points, level_db=-3.0):
-    """Частота, де підсилення вперше падає на level_db від підсилення першої точки (лінійна інтерполяція
-    в логарифмі частоти), або None."""
+    """Частота, де підсилення на level_db нижче за найбільше (лінійна інтерполяція в логарифмі частоти):
+    спершу праворуч від максимуму (фільтр нижніх частот, верхній зріз смуги), а якщо там немає - ліворуч
+    (фільтр верхніх частот). None - не перетинає."""
     pts = [p for p in points if p["gain_db"] is not None]
     if len(pts) < 2:
         return None
-    ref = pts[0]["gain_db"] + level_db
-    for a, b in zip(pts, pts[1:]):
+    top = max(range(len(pts)), key=lambda k: pts[k]["gain_db"])
+    ref = pts[top]["gain_db"] + level_db
+
+    def cross(a, b):
         if (a["gain_db"] - ref) * (b["gain_db"] - ref) <= 0 and a["gain_db"] != b["gain_db"]:
             t = (ref - a["gain_db"]) / (b["gain_db"] - a["gain_db"])
             return 10 ** (math.log10(a["freq"]) + t * (math.log10(b["freq"]) - math.log10(a["freq"])))
+        return None
+
+    for k in range(top, len(pts) - 1):
+        f = cross(pts[k], pts[k + 1])
+        if f:
+            return f
+    for k in range(top, 0, -1):
+        f = cross(pts[k - 1], pts[k])
+        if f:
+            return f
     return None
 
 
