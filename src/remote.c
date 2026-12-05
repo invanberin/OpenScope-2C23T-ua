@@ -869,7 +869,9 @@ static void scpi_waveform(const char *p) {
         q = put_str(q, ",1,");
         q = put_sci(q, (int32_t)scope_snapshot.sample_period_ns, -9);
         q = put_str(q, ",");
-        q = put_sci(q, -(int32_t)((uint32_t)trig * scope_snapshot.sample_period_ns), -9);
+        // Початок у 10 нс: trig x період у нс не влазить у 32 біти на повільних розгортках (2048 x 2 мс).
+        q = put_sci(q, -(int32_t)((uint32_t)trig * (scope_snapshot.sample_period_ns / 10u) +
+                                  (uint32_t)trig * (scope_snapshot.sample_period_ns % 10u) / 10u), -8);
         q = put_str(q, ",0,");
         q = put_sci(q, (int32_t)(vdiv_mv * 37700u / 1000u), -6); // 754/20000 мВ на (мВ/под)
         q = put_str(q, ",0,128");
@@ -1057,7 +1059,7 @@ static void scpi_execute(const char *p) {
     } else if (scpi_word_ch(&p, "CHANnel", &ch) && scpi_sep(&p)) {
         scpi_channel(ch, p);
     } else if (scpi_word(&p, "TIMebase") && scpi_sep(&p) && scpi_word(&p, "SCALe") && *p == '?') {
-        reply_sci((int32_t)ui_remote_timebase_ns_per_div(), -9);
+        reply_sci((int32_t)ui_remote_timebase_unit_ns(), -8); // unit = 0.1 div: E-8 gives s/div
     } else if (scpi_word(&p, "SOURce") && scpi_sep(&p)) {
         scpi_source(p);
     } else if (scpi_word(&p, "OUTPut")) {

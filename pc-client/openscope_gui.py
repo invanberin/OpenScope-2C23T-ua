@@ -244,7 +244,9 @@ class Worker(QThread):
                     if errors:
                         self.status.emit(tr("Зв'язок відновлено"))
                     errors = 0
-                except (link.LinkError, link.serial.SerialException, OSError) as e:
+                except (link.LinkError, link.serial.SerialException, OSError, ValueError, IndexError) as e:
+                    # ValueError / IndexError: відповідь не розбирається (запізніла відповідь на попередню команду,
+                    # зіпсований рядок) - це теж збій зв'язку, його лікує resync, а не розрив з'єднання
                     errors += 1
                     self.total_errors += 1
                     self.log(tr("ПОМИЛКА під час '%s': %s (поспіль: %d)") % (dev.last_cmd, e, errors))

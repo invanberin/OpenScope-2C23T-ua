@@ -43,6 +43,11 @@ assert abs(c1["volts"][-1] - 127 * 500 / L.COUNTS_PER_DIV / 1000) < 1e-9
 f0 = s["frame"]
 d.feed("$WAVE,1," + "80" * 300)
 assert d.scope()["frame"] == f0 + 1
+# пошкоджений рядок (зіпсований байт, обрізаний кінець) - пропускається, а не валить зв'язок
+d.feed("$WAVE,1,8G" + "80" * 299)
+d.feed("$WAVE,")
+d.feed("$GEN,1,5x00,13")
+assert d.scope()["frame"] == f0 + 1
 d.feed("$GEN,1,5000,13,25")
 d.feed("$DUTY,30")
 d.last_gen_query = time.monotonic()

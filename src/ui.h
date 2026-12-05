@@ -90,7 +90,8 @@ uint8_t ui_remote_scope_cfg_set(const int16_t v[UI_REMOTE_CFG_FIELDS]);
 // view_start/view_count - вікно, яке зараз видно на екрані; trig_index - відлік точки тригера.
 const uint8_t *ui_remote_scope_raw(uint16_t *count, uint16_t *view_start, uint16_t *view_count,
                                    uint16_t *trig_index);
-uint32_t ui_remote_timebase_ns_per_div(void);
+// One tenth of a division, ns (ns per division does not fit 32 bits at 5 and 10 s/div).
+uint32_t ui_remote_timebase_unit_ns(void);
 
 // Вимірювання приладу (ті самі, що на екрані): напруги в мВ, частота в Гц. ok = 0, якщо немає.
 enum {

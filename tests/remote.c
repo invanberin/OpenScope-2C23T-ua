@@ -20,6 +20,7 @@ static int connected = 1;
 static uint8_t last_dmm_mode_set = 255;
 static ui_remote_state_t fake_state = {0, 0, 1, 0};
 static int scope_valid = 1;
+static uint32_t snap_period_ns = 800u;
 static int16_t cfg_last[UI_REMOTE_CFG_FIELDS];
 static int cfg_mode = 0; // 0 ok, 1 not in scope, 2 range
 void ui_remote_scope_cfg_get(ui_remote_cfg_t *o) {
@@ -70,7 +71,7 @@ void ui_remote_scope_snapshot(ui_remote_scope_t *o) {
     o->enabled[0] = 1; o->enabled[1] = 0;
     o->dc[0] = 1; o->dc[1] = 1;
     o->vdiv_mv[0] = 1000; o->vdiv_mv[1] = 500;
-    o->sample_period_ns = 800;
+    o->sample_period_ns = snap_period_ns;
     o->frame_id = 42;
     o->min_raw[0] = 10; o->max_raw[0] = 250;
     o->valid = (uint8_t)scope_valid;
@@ -123,7 +124,8 @@ const uint8_t *ui_remote_scope_raw(uint16_t *count, uint16_t *view_start, uint16
     *count = 2048;
     return raw_buf;
 }
-uint32_t ui_remote_timebase_ns_per_div(void) { return 2000000u; }
+static uint32_t tb_unit_ns = 200000u; // 2 ms/div
+uint32_t ui_remote_timebase_unit_ns(void) { return tb_unit_ns; }
 int32_t ui_remote_measure(uint8_t ch, uint8_t what, uint8_t *ok) {
     *ok = ch == 0;
     return what == UI_REMOTE_MEAS_FREQ ? 1000 : (what == UI_REMOTE_MEAS_VMIN ? -340 : 680);
@@ -316,7 +318,11 @@ int main(void) {
     run(":MEAS:VPP? CHAN2\n");
     CHECK(out_is("9.9E37\n"), "meas missing: %.*s", (int)out_len, out_buf);
     run(":TIM:SCAL?\n");
-    CHECK(out_is("2000000E-9\n"), "timebase: %.*s", (int)out_len, out_buf);
+    CHECK(out_is("200000E-8\n"), "timebase: %.*s", (int)out_len, out_buf);
+    tb_unit_ns = 1000000000u; // 10 s/div: ns per division does not fit 32 bits
+    run(":TIM:SCAL?\n");
+    CHECK(out_is("1000000000E-8\n"), "timebase 10 s/div: %.*s", (int)out_len, out_buf);
+    tb_unit_ns = 200000u;
     run(":CHAN1:SCAL?\n:CHANNEL1:COUPLING?\n:CHAN2:DISP?\n");
     CHECK(out_is("1000E-3\nDC\n1\n"), "channel queries: %.*s", (int)out_len, out_buf);
     run(":WAV:SOUR CHAN2\n:WAV:SOUR?\n");
@@ -324,7 +330,11 @@ int main(void) {
     run(":WAV:DATA?\n");
     CHECK(out_len == 6 + 2048 + 1 && memcmp(out_buf, "#42048", 6) == 0 && out_buf[6 + 16] == 2, "wave data: %zu", out_len);
     run(":WAV:SOUR CHAN1\n:WAV:PRE?\n");
-    CHECK(out_is("0,0,2048,1,800E-9,-819200E-9,0,37700E-6,0,128\n"), "preamble: %.*s", (int)out_len, out_buf);
+    CHECK(out_is("0,0,2048,1,800E-9,-81920E-8,0,37700E-6,0,128\n"), "preamble: %.*s", (int)out_len, out_buf);
+    snap_period_ns = 2000000u; // 50 ms/div: 1024 x 2 ms = 2.048 s, more than 32-bit ns
+    run(":WAV:PRE?\n");
+    CHECK(out_is("0,0,2048,1,2000000E-9,-204800000E-8,0,37700E-6,0,128\n"), "preamble 50 ms/div: %.*s", (int)out_len, out_buf);
+    snap_period_ns = 800u;
     run(":RUN\n");
     CHECK(out_len == 0 && run_state == 1 && single_state == 0, "run is silent");
     run(":SING\n");

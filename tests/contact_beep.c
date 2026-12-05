@@ -78,6 +78,9 @@ void fw_update_service(void) {}
 void i18n_set_language(uint8_t l) { (void)l; }
 void input_init(void) {}
 uint32_t input_pressed_events(void) { return 0; }
+uint32_t input_take_event(void) { return 0; }
+uint8_t input_event_pending(void) { return 0; }
+void board_idle_wait(void) {}
 void lcd_display_on(void) {}
 void lcd_init(void) {}
 uint32_t load_counter_elapsed(uint32_t a, uint32_t b) { return b - a; }

@@ -12302,8 +12302,8 @@ uint8_t ui_remote_gen_set(const ui_remote_gen_t *in) {
     return 0;
 }
 
-uint32_t ui_remote_timebase_ns_per_div(void) {
-    return scope_timebase_unit_ns_value() * 10u;
+uint32_t ui_remote_timebase_unit_ns(void) {
+    return scope_timebase_unit_ns_value();
 }
 
 // --- u14: версія і налаштування для автотесту --------------------------------------------

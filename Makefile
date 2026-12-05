@@ -119,7 +119,8 @@ HOST_TEST_BINS := $(BUILD_ROOT)/tests/bootloader-old $(BUILD_ROOT)/tests/bootloa
                   $(BUILD_ROOT)/tests/arb_csv \
                   $(BUILD_ROOT)/tests/dmm_stats \
                   $(BUILD_ROOT)/tests/battery_calc $(BUILD_ROOT)/tests/hold_confirm \
-                  $(BUILD_ROOT)/tests/scope_overlay
+                  $(BUILD_ROOT)/tests/scope_overlay \
+                  $(BUILD_ROOT)/tests/remote $(BUILD_ROOT)/tests/debuglog $(BUILD_ROOT)/tests/contact_beep
 
 $(HOST_TEST_BINS): src/fpga_clock.c src/fpga_clock.h src/scope.h src/scope_timebase.h src/scope_timebase.c
 $(BUILD)/scope.o $(BUILD)/ui.o $(BUILD)/scope_timebase.o: src/scope_timebase.h
@@ -183,6 +184,9 @@ test: $(HOST_TEST_BINS) $(BUILD_ROOT)/tests/ring-trigger $(BUILD_ROOT)/tests/fpg
 	$(BUILD_ROOT)/tests/battery_calc
 	$(BUILD_ROOT)/tests/hold_confirm
 	$(BUILD_ROOT)/tests/scope_overlay
+	$(BUILD_ROOT)/tests/remote
+	$(BUILD_ROOT)/tests/debuglog
+	$(BUILD_ROOT)/tests/contact_beep
 
 $(BUILD_ROOT)/tests/bootloader-old $(BUILD_ROOT)/tests/bootloader-hw4: tests/bootloader.c src/bootloader.c src/bootloader.h src/app_config.h
 	@mkdir -p $(dir $@)
@@ -239,6 +243,19 @@ $(BUILD_ROOT)/tests/scope_overlay: tests/scope_overlay.c src/scope_overlay.c src
 $(BUILD_ROOT)/tests/battery_calc: tests/battery_calc.c src/battery_calc.c src/battery_calc.h
 	@mkdir -p $(dir $@)
 	$(CLANG) $(HOST_TEST_FLAGS) $< $(HOST_TEST_LINK) -o $@
+
+# Fork: COM line protocol (remote.c), device event log, single continuity beep (main.c).
+$(BUILD_ROOT)/tests/remote: tests/remote.c src/remote.c src/remote.h src/ui.h src/usb_cdc.h src/debuglog.h
+	@mkdir -p $(dir $@)
+	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=1 $< src/remote.c $(HOST_TEST_LINK) -o $@
+
+$(BUILD_ROOT)/tests/debuglog: tests/debuglog.c src/debuglog.c src/debuglog.h
+	@mkdir -p $(dir $@)
+	$(CLANG) $(HOST_TEST_FLAGS) $< src/debuglog.c $(HOST_TEST_LINK) -o $@
+
+$(BUILD_ROOT)/tests/contact_beep: tests/contact_beep.c src/main.c src/board.h src/debuglog.h
+	@mkdir -p $(dir $@)
+	$(CLANG) $(HOST_TEST_FLAGS) -DHW_TARGET_HW40=1 $< $(HOST_TEST_LINK) -o $@
 
 $(BUILD_ROOT)/tests/dmm_stats: tests/dmm_stats.c src/dmm_stats.c src/dmm_stats.h
 	@mkdir -p $(dir $@)

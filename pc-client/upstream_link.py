@@ -115,7 +115,14 @@ class UpstreamDevice:
                 time.sleep(0.01)
 
     def feed(self, line):
-        """Розібрати один рядок приладу (без \\r\\n)."""
+        """Розібрати один рядок приладу (без \\r\\n). Пошкоджений рядок (обрізаний, зіпсований байт) - пропускається:
+        прилад шле дані безперервно, наступний рядок прийде за мить."""
+        try:
+            self._feed(line)
+        except (ValueError, IndexError):
+            pass
+
+    def _feed(self, line):
         if not line.startswith("$"):
             return
         p = line[1:].split(",")
