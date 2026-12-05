@@ -1,4 +1,5 @@
 """Protocol layer for the OpenScope-2C23T USB COM port (no GUI)."""
+from i18n import tr
 import serial
 
 SCREEN_W, SCREEN_H = 320, 240
@@ -146,10 +147,10 @@ class Device:
                 break
         raise LinkError("device did not answer *IDN?")
 
-    DIAG_NAMES = ["скидань шини", "DTR опущено", "DTR піднято", "suspend", "wakeup",
-                  "таймаутів запису", "відкинуто записів", "переповнень RX", "помилок USB",
+    DIAG_NAMES = [tr("скидань шини"), tr("DTR опущено"), tr("DTR піднято"), "suspend", "wakeup",
+                  tr("таймаутів запису"), tr("відкинуто записів"), tr("переповнень RX"), tr("помилок USB"),
                   # u10: реальний час за кадрами USB SOF
-                  "частота ядра кГц", "delay_ms(1) мкс", "цикл сер. x0.1 мс", "цикл макс. мс", "проходів"]
+                  tr("частота ядра кГц"), tr("delay_ms(1) мкс"), tr("цикл сер. x0.1 мс"), tr("цикл макс. мс"), tr("проходів")]
 
     def diag(self):
         """USB event counters of the firmware (needs firmware u5 or newer)."""
@@ -255,7 +256,7 @@ class Device:
         return out
 
     SETTINGS_NAMES = ["звук", "екран", "старт", "сон", "usb", "мова", "усереднення"]
-    AVG_VALUES = ["ВИМК", "4", "16", "64"]
+    AVG_VALUES = [tr("ВИМК"), "4", "16", "64"]
 
     def version(self):
         """u14+: firmware version text, e.g. v2026.10.1-u14."""
@@ -288,7 +289,7 @@ class Device:
     def cal_zero_start(self):
         self.command("CAL:ZERO")
 
-    CAL_STATES = ["не запускалось", "іде", "готово", "готово з помилками", "скасовано"]
+    CAL_STATES = [tr("не запускалось"), tr("іде"), tr("готово"), tr("готово з помилками"), tr("скасовано")]
 
     def cal_zero_status(self):
         p = self.command("CAL:ZERO?").split(",")
@@ -321,11 +322,11 @@ class Device:
 KEY_BITS = ["MOVE", "F2", "F3", "F4", "AUTO", "MENU", "LEFT", "RIGHT", "DOWN", "UP", "OK", "CH1",
             "CH2", "SAVE", "MOVE_LONG", "F2_LONG", "F3_LONG", "POWER", "REPEAT", "AUTO_LONG",
             "SAVE_LONG", "F4_LONG", "CH1_LONG"]
-MODE_NAMES = ["МУЛЬТИМЕТР", "ОСЦИЛОГРАФ", "ГЕНЕРАТОР"]
-OVERLAY_NAMES = ["", "МЕНЮ", "НАЛАШТУВ."]
-SETTINGS_ROWS_U17 = ["ЗВУК", "ЕКРАН", "СТАРТ", "СОН", "USB", "МОВА", "УСЕРЕДН.", "ЗАВАНТАЖУВАЧ", "ІНФО"]
+MODE_NAMES = [tr("МУЛЬТИМЕТР"), tr("ОСЦИЛОГРАФ"), tr("ГЕНЕРАТОР")]
+OVERLAY_NAMES = ["", tr("МЕНЮ"), tr("НАЛАШТУВ.")]
+SETTINGS_ROWS_U17 = [tr("ЗВУК"), tr("ЕКРАН"), tr("СТАРТ"), tr("СОН"), "USB", tr("МОВА"), tr("УСЕРЕДН."), tr("ЗАВАНТАЖУВАЧ"), tr("ІНФО")]
 # u2.0 (на upstream v2026.12): рядки upstream, потім мова і USB; усереднення - у меню MATH осцилографа
-SETTINGS_ROWS_U2 = ["ЗВУК", "ЕКРАН", "СТАРТ", "СОН", "РЕЗЕРВ", "СКИДАННЯ", "МОВА", "USB", "ІНФО"]
+SETTINGS_ROWS_U2 = [tr("ЗВУК"), tr("ЕКРАН"), tr("СТАРТ"), tr("СОН"), tr("РЕЗЕРВ"), tr("СКИДАННЯ"), tr("МОВА"), "USB", tr("ІНФО")]
 SETTINGS_ROWS = SETTINGS_ROWS_U17
 FIRMWARE_U2 = False     # True, коли VER? повернув версію u2.x
 
@@ -340,86 +341,86 @@ def set_firmware(version):
     global SETTINGS_ROWS, FIRMWARE_U2
     FIRMWARE_U2 = is_u2(version)
     SETTINGS_ROWS = SETTINGS_ROWS_U2 if FIRMWARE_U2 else SETTINGS_ROWS_U17
-NAV_KEYS = ["?", "ВПРАВО", "ВЛІВО", "ВГОРУ", "ВНИЗ"]
-USB_MODE_NAMES = ["ДИСК+COM", "COM", "ДИСК"]
-USB_NAMES = ["скидання шини", "DTR опущено", "DTR піднято", "suspend", "wakeup", "таймаут запису",
-             "відкинуто запис", "переповнення RX", "помилка USB"]
+NAV_KEYS = ["?", tr("ВПРАВО"), tr("ВЛІВО"), tr("ВГОРУ"), tr("ВНИЗ")]
+USB_MODE_NAMES = [tr("ДИСК+COM"), "COM", tr("ДИСК")]
+USB_NAMES = [tr("скидання шини"), tr("DTR опущено"), tr("DTR піднято"), "suspend", "wakeup", tr("таймаут запису"),
+             tr("відкинуто запис"), tr("переповнення RX"), tr("помилка USB")]
 
 
 def key_names(mask):
     names = [n for i, n in enumerate(KEY_BITS) if mask & (1 << i)]
-    return "+".join(names) if names else "немає"
+    return "+".join(names) if names else tr("немає")
 
 
 def describe_log(kind, data):
     """Readable Ukrainian text for one device log record."""
     if kind == 1:
-        return "СТАРТ прошивки"
+        return tr("СТАРТ прошивки")
     if kind == 2:
-        return "кнопки сирі: %s (від попер. опитування %d мс)" % (key_names(data & 0x3FFFF), data >> 18)
+        return tr("кнопки сирі: %s (від попер. опитування %d мс)") % (key_names(data & 0x3FFFF), data >> 18)
     if kind == 3:
-        return "кнопки після захисту: %s" % key_names(data)
+        return tr("кнопки після захисту: %s") % key_names(data)
     if kind == 4:
-        return "ПОДІЯ кнопок: %s" % key_names(data)
+        return tr("ПОДІЯ кнопок: %s") % key_names(data)
     if kind == 5:
-        return "кнопки з ПК: %s" % key_names(data)
+        return tr("кнопки з ПК: %s") % key_names(data)
     if kind == 6:
         skipped = data >> 12
-        return "довгий прохід циклу: %d мс%s" % (data & 0xFFF, (" (і ще %d таких за останню секунду)" % skipped)
+        return tr("довгий прохід циклу: %d мс%s") % (data & 0xFFF, (tr(" (і ще %d таких за останню секунду)") % skipped)
                                                   if skipped else "")
     if kind == 7:
         mode, ov = data & 0xFF, data >> 8
         txt = MODE_NAMES[mode] if mode < len(MODE_NAMES) else str(mode)
         if ov:
             txt += " + " + (OVERLAY_NAMES[ov] if ov < len(OVERLAY_NAMES) else str(ov))
-        return "режим: " + txt
+        return tr("режим: ") + txt
     if kind == 8:
         key, old, new = data >> 16, (data >> 8) & 0xFF, data & 0xFF
         row = lambda r: SETTINGS_ROWS[r] if r < len(SETTINGS_ROWS) else str(r)
-        return "НАЛАШТУВ.: %s %s -> %s" % (NAV_KEYS[key] if key < len(NAV_KEYS) else key, row(old), row(new))
+        return tr("НАЛАШТУВ.: %s %s -> %s") % (NAV_KEYS[key] if key < len(NAV_KEYS) else key, row(old), row(new))
     if kind == 9:
         idx, val = data >> 16, data & 0xFFFF
         return "USB: %s = %d" % (USB_NAMES[idx] if idx < len(USB_NAMES) else idx, val)
     if kind == 10:
-        return "усереднення: " + ["вимкнено", "працює", "немає тригера"][data] if data < 3 else str(data)
+        return tr("усереднення: ") + [tr("вимкнено"), tr("працює"), tr("немає тригера")][data] if data < 3 else str(data)
     if kind == 11:
-        return "генератор: форма %d, вихід %s" % (data & 0xFFFF, "УВІМК" if data >> 16 else "ВИМК")
+        return tr("генератор: форма %d, вихід %s") % (data & 0xFFFF, tr("УВІМК") if data >> 16 else tr("ВИМК"))
     if kind == 13:
         ev, rng, err = data >> 16, (data >> 8) & 0xFF, data & 0xFF
         if ev == 1:
-            return "калібрування нуля: старт"
-        names = {2: "діапазон %d з 9 готовий" % (rng + 1), 0x12: "кінець, усе гаразд",
-                 0x13: ("помилка на діапазоні %d, таблицю не змінено" % (rng + 1)) if FIRMWARE_U2
-                 else "кінець з помилками",
-                 0x14: "скасовано, таблицю не змінено" if FIRMWARE_U2 else "скасовано кнопкою, таблицю повернуто"}
-        txt = names.get(ev, "подія %d" % ev)
-        return "калібрування нуля: %s%s" % (txt, (", помилка каналів 0x%X" % err) if err else "")
+            return tr("калібрування нуля: старт")
+        names = {2: tr("діапазон %d з 9 готовий") % (rng + 1), 0x12: tr("кінець, усе гаразд"),
+                 0x13: (tr("помилка на діапазоні %d, таблицю не змінено") % (rng + 1)) if FIRMWARE_U2
+                 else tr("кінець з помилками"),
+                 0x14: tr("скасовано, таблицю не змінено") if FIRMWARE_U2 else tr("скасовано кнопкою, таблицю повернуто")}
+        txt = names.get(ev, tr("подія %d") % ev)
+        return tr("калібрування нуля: %s%s") % (txt, (tr(", помилка каналів 0x%X") % err) if err else "")
     if kind == 12:
-        return "батарея: %d %%, %d мВ%s" % ((data >> 16) & 0x7F, data & 0xFFFF, ", заряджання" if data >> 23 else "")
+        return tr("батарея: %d %%, %d мВ%s") % ((data >> 16) & 0x7F, data & 0xFFFF, tr(", заряджання") if data >> 23 else "")
     if kind == 14:
         ev, val = data >> 20, data & 0xFFFFF
         if ev == 1:
-            return "прозвонка: почався писк мікросхеми (PC9), %d мс після останнього кадру" % val
+            return tr("прозвонка: почався писк мікросхеми (PC9), %d мс після останнього кадру") % val
         if ev == 2:
-            return ("прозвонка: кадр уперше показав контакт, %s" %
-                    ("писку від мікросхеми не було" if val == 0xFFFF else "через %d мс після початку писку" % val))
+            return (tr("прозвонка: кадр уперше показав контакт, %s") %
+                    (tr("писку від мікросхеми не було") if val == 0xFFFF else tr("через %d мс після початку писку") % val))
         if ev == 3:
-            return "прозвонка: кадр мікросхеми через %d мс%s" % (val & 0xFFFF, ", КОНТАКТ" if val >> 16 else "")
+            return tr("прозвонка: кадр мікросхеми через %d мс%s") % (val & 0xFFFF, tr(", КОНТАКТ") if val >> 16 else "")
         if ev == 4:
-            return "прозвонка: писк скінчився, тривав %d мс" % val
+            return tr("прозвонка: писк скінчився, тривав %d мс") % val
         if ev == 5:
-            return "прозвонка: імпульсів у пачці писку: %d" % val
+            return tr("прозвонка: імпульсів у пачці писку: %d") % val
         if ev in (6, 7):                                    # u17: єдиний стан писку
-            src = {1: "PC9", 2: "кадр ≤ 50 Ом"}.get(val >> 16, "?")
+            src = {1: "PC9", 2: tr("кадр ≤ 50 Ом")}.get(val >> 16, "?")
             ms = val & 0xFFFF
             if ev == 6:
-                return "прозвонка: ПИСК почався (джерело %s)%s" % (
-                    src, "" if ms == 0xFFFF else ", %d мс після попереднього" % ms)
-            return "прозвонка: ПИСК скінчився (джерело %s), тривав %d мс" % (src, ms)
-        return "прозвонка: подія %d, %d" % (ev, val)
+                return tr("прозвонка: ПИСК почався (джерело %s)%s") % (
+                    src, "" if ms == 0xFFFF else tr(", %d мс після попереднього") % ms)
+            return tr("прозвонка: ПИСК скінчився (джерело %s), тривав %d мс") % (src, ms)
+        return tr("прозвонка: подія %d, %d") % (ev, val)
     if kind == 15:
-        return "режим USB застосовано: " + (USB_MODE_NAMES[data] if data < len(USB_MODE_NAMES) else str(data))
-    return "тип %d, дані 0x%06X" % (kind, data)
+        return tr("режим USB застосовано: ") + (USB_MODE_NAMES[data] if data < len(USB_MODE_NAMES) else str(data))
+    return tr("тип %d, дані 0x%06X") % (kind, data)
 
 
 def save_csv(path, d, extra_cols=(), notes=()):
@@ -523,6 +524,6 @@ def auto_port():
     for p in ports:
         if "OpenScope" in (p.description or "") or "OpenScope" in (p.product or ""):
             return p.device
-    raise LinkError("прилад не знайдено серед портів: " +
-                    (", ".join("%s (%s)" % (p.device, p.description) for p in ports) or "портів немає") +
-                    ". Перевірте кабель, режим USB COM або DISK+COM, і що програма на ПК закрита.")
+    raise LinkError(tr("прилад не знайдено серед портів: ") +
+                    (", ".join("%s (%s)" % (p.device, p.description) for p in ports) or tr("портів немає")) +
+                    tr(". Перевірте кабель, режим USB COM або DISK+COM, і що програма на ПК закрита."))

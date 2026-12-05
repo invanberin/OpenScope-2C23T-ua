@@ -1,4 +1,5 @@
 """Вікно «Редактор довільної форми»: малювання мишею, готові форми, правки, CSV і запис на диск приладу."""
+from i18n import tr
 import os
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
@@ -94,7 +95,7 @@ class ArbCanvas(QWidget):
         p.setPen(QColor(T.FAINT))
         p.drawText(QRectF(r.left(), r.bottom() + 2, r.width(), 18), Qt.AlignmentFlag.AlignLeft, "0")
         p.drawText(QRectF(r.left(), r.bottom() + 2, r.width(), 18), Qt.AlignmentFlag.AlignRight,
-                   "%d точок = 1 період" % n)
+                   tr("%d точок = 1 період") % n)
         if not n:
             return
         color = QColor(T.MODE["gen"])
@@ -124,7 +125,7 @@ class ArbCanvas(QWidget):
             p.setPen(QColor(T.TEXT_BRIGHT))
             p.setFont(T.mono(10, True))
             p.drawText(QRectF(r.left() + 6, r.top() + 4, r.width() - 12, 18), Qt.AlignmentFlag.AlignRight,
-                       "точка %d: %d   (курсор %d)" % (i, A.to_bytes([self.values[i]])[0], round(y * 255)))
+                       tr("точка %d: %d   (курсор %d)") % (i, A.to_bytes([self.values[i]])[0], round(y * 255)))
 
 
 class ArbEditor(QDialog):
@@ -132,7 +133,7 @@ class ArbEditor(QDialog):
 
     def __init__(self, parent=None, settings=None):
         super().__init__(parent)
-        self.setWindowTitle("Редактор довільної форми генератора")
+        self.setWindowTitle(tr("Редактор довільної форми генератора"))
         self.resize(1080, 640)
         self.settings = settings
         self.undo, self.redo = [], []
@@ -144,7 +145,7 @@ class ArbEditor(QDialog):
         # --- ліва колонка: готові форми і правки
         left = QVBoxLayout()
         left.setSpacing(8)
-        pf, pv = T.panel("Готова форма", purple)
+        pf, pv = T.panel(tr("Готова форма"), purple)
         self.preset = QComboBox()
         for key, (label, _) in A.PRESETS.items():
             self.preset.addItem(label, key)
@@ -155,55 +156,55 @@ class ArbEditor(QDialog):
         pv.addLayout(self.params_grid)
         self.param_boxes = {}
         row = QHBoxLayout()
-        row.addWidget(T.field_label("Точок"))
+        row.addWidget(T.field_label(tr("Точок")))
         self.points = QSpinBox()
         self.points.setRange(2, A.MAX_SAMPLES)
         self.points.setValue(256)
-        self.points.setToolTip("Від 2 до 2048. Прилад розтягує форму на 2048 точок лінійною інтерполяцією.")
+        self.points.setToolTip(tr("Від 2 до 2048. Прилад розтягує форму на 2048 точок лінійною інтерполяцією."))
         row.addWidget(self.points, 1)
         pv.addLayout(row)
-        b = QPushButton("Створити форму")
+        b = QPushButton(tr("Створити форму"))
         b.clicked.connect(self.make_preset)
         pv.addWidget(b)
-        b = QPushButton("Перерахувати на N точок")
+        b = QPushButton(tr("Перерахувати на N точок"))
         b.clicked.connect(lambda: self.apply(lambda v: A.resample(v, self.points.value())))
         pv.addWidget(b)
         left.addWidget(pf)
 
-        ef, ev = T.panel("Правки", purple)
+        ef, ev = T.panel(tr("Правки"), purple)
         grid = QGridLayout()
         grid.setSpacing(4)
-        ops = (("Згладити", lambda v: A.smooth(v, max(1, len(v) // 128))),
-               ("Розтягнути", A.normalize),
-               ("Інвертувати", A.invert),
-               ("Обернути в часі", A.mirror),
-               ("Зсув ←", lambda v: A.shift(v, -max(1, len(v) // 32))),
-               ("Зсув →", lambda v: A.shift(v, max(1, len(v) // 32))))
+        ops = ((tr("Згладити"), lambda v: A.smooth(v, max(1, len(v) // 128))),
+               (tr("Розтягнути"), A.normalize),
+               (tr("Інвертувати"), A.invert),
+               (tr("Обернути в часі"), A.mirror),
+               (tr("Зсув ←"), lambda v: A.shift(v, -max(1, len(v) // 32))),
+               (tr("Зсув →"), lambda v: A.shift(v, max(1, len(v) // 32))))
         for k, (text, fn) in enumerate(ops):
             b = QPushButton(text)
             b.clicked.connect(lambda _=False, fn=fn: self.apply(fn))
             grid.addWidget(b, k // 2, k % 2)
-        self.b_undo = QPushButton("Скасувати")
+        self.b_undo = QPushButton(tr("Скасувати"))
         self.b_undo.clicked.connect(self.do_undo)
-        self.b_redo = QPushButton("Повторити")
+        self.b_redo = QPushButton(tr("Повторити"))
         self.b_redo.clicked.connect(self.do_redo)
         grid.addWidget(self.b_undo, 3, 0)
         grid.addWidget(self.b_redo, 3, 1)
         ev.addLayout(grid)
-        ev.addWidget(T.muted("Малюйте лівою кнопкою миші прямо на графіку. Ctrl+Z / Ctrl+Y.", True))
+        ev.addWidget(T.muted(tr("Малюйте лівою кнопкою миші прямо на графіку. Ctrl+Z / Ctrl+Y."), True))
         left.addWidget(ef)
 
-        ff, fv = T.panel("Файл на комп'ютері", purple)
+        ff, fv = T.panel(tr("Файл на комп'ютері"), purple)
         row = QHBoxLayout()
-        b = QPushButton("Відкрити…")
+        b = QPushButton(tr("Відкрити…"))
         b.clicked.connect(self.open_csv)
         row.addWidget(b)
-        b = QPushButton("Зберегти…")
+        b = QPushButton(tr("Зберегти…"))
         b.clicked.connect(self.save_csv)
         row.addWidget(b)
         fv.addLayout(row)
-        fv.addWidget(T.muted("Відкриває і чужі CSV (дробові, від'ємні, кілька стовпців): береться останній "
-                             "стовпець і розтягується на 0…255.", True))
+        fv.addWidget(T.muted(tr("Відкриває і чужі CSV (дробові, від'ємні, кілька стовпців): береться останній "
+                             "стовпець і розтягується на 0…255."), True))
         left.addWidget(ff)
         left.addStretch(1)
         lw = QWidget()
@@ -213,34 +214,34 @@ class ArbEditor(QDialog):
 
         # --- середина: графік
         mid = QVBoxLayout()
-        gf, gv = T.panel("Один період", purple)
+        gf, gv = T.panel(tr("Один період"), purple)
         self.canvas = ArbCanvas()
         self.canvas.stroke_started.connect(self.push_undo)
         self.canvas.edited.connect(self.refresh)
         gv.addWidget(self.canvas, 1)
         self.info = T.muted("")
         gv.addWidget(self.info)
-        gv.addWidget(T.muted("Яскрава лінія - ваші точки; тьмяна - що видасть прилад (2048 точок, рівні 0…255).",
+        gv.addWidget(T.muted(tr("Яскрава лінія - ваші точки; тьмяна - що видасть прилад (2048 точок, рівні 0…255)."),
                              True))
         mid.addWidget(gf, 1)
         root.addLayout(mid, 1)
 
         # --- права колонка: диск приладу
         right = QVBoxLayout()
-        df, dv = T.panel("Диск приладу", purple)
+        df, dv = T.panel(tr("Диск приладу"), purple)
         row = QHBoxLayout()
         self.disk = QComboBox()
         self.disk.setEditable(True)
-        self.disk.setToolTip("Корінь USB-диска приладу (режим USB ДИСК або ДИСК+COM)")
+        self.disk.setToolTip(tr("Корінь USB-диска приладу (режим USB ДИСК або ДИСК+COM)"))
         self.disk.currentTextChanged.connect(self.refresh_disk)
         row.addWidget(self.disk, 1)
         b = QPushButton("…")
-        b.setToolTip("Вибрати теку диска")
+        b.setToolTip(tr("Вибрати теку диска"))
         b.setFixedWidth(32)
         b.clicked.connect(self.pick_disk)
         row.addWidget(b)
         b = QPushButton("⟳")
-        b.setToolTip("Знайти диск знову")
+        b.setToolTip(tr("Знайти диск знову"))
         b.setFixedWidth(32)
         b.clicked.connect(self.find_disks)
         row.addWidget(b)
@@ -248,20 +249,20 @@ class ArbEditor(QDialog):
         self.disk_files = QListWidget()
         self.disk_files.setMaximumHeight(170)
         self.disk_files.itemDoubleClicked.connect(self.load_from_disk)
-        self.disk_files.setToolTip("Подвійне клацання - відкрити файл з приладу в редакторі")
+        self.disk_files.setToolTip(tr("Подвійне клацання - відкрити файл з приладу в редакторі"))
         dv.addWidget(self.disk_files)
         self.disk_note = T.muted("", True)
         dv.addWidget(self.disk_note)
         row = QHBoxLayout()
-        row.addWidget(T.field_label("Ім'я"))
+        row.addWidget(T.field_label(tr("Ім'я")))
         self.name = QLineEdit()
         self.name.setMaxLength(8)
-        self.name.setPlaceholderText("до 8 символів")
+        self.name.setPlaceholderText(tr("до 8 символів"))
         self.name.textChanged.connect(self.check_ready)
         row.addWidget(self.name, 1)
         row.addWidget(QLabel(".csv"))
         dv.addLayout(row)
-        self.b_write = QPushButton("Записати на прилад")
+        self.b_write = QPushButton(tr("Записати на прилад"))
         self.b_write.setMinimumHeight(44)
         self.b_write.setStyleSheet("QPushButton { font-size:15px; font-weight:bold; }")
         self.b_write.clicked.connect(self.write_device)
@@ -269,11 +270,11 @@ class ArbEditor(QDialog):
         self.status = T.muted("", True)
         dv.addWidget(self.status)
         dv.addWidget(T.muted(
-            "Далі на приладі: Генератор → форма ARBITRARY, стрілками вгору/вниз вибрати файл. Прилад "
+            tr("Далі на приладі: Генератор → форма ARBITRARY, стрілками вгору/вниз вибрати файл. Прилад "
             "перечитує диск, коли вибирають ARBITRARY.\n\n"
             "Обмеження прошивки: корінь диска, ім'я до 8 символів, до 8 файлів CSV. Диск, який "
             "форматує ПК, зазвичай FAT12 - його читає лише прошивка u2.0 (на основі v2026.12.4); у u16/u17 "
-            "читання FAT12 немає. На приладі редактор ще не перевірено.", True))
+            "читання FAT12 немає. На приладі редактор ще не перевірено."), True))
         dv.addStretch(1)
         rw = QWidget()
         rw.setLayout(right)
@@ -353,8 +354,8 @@ class ArbEditor(QDialog):
     def refresh(self):
         s = A.stats(self.canvas.values)
         if s["n"]:
-            self.info.setText("%d точок, рівні %d…%d з 0…255%s" % (
-                s["n"], s["min"], s["max"], "  - пласка лінія" if s["flat"] else ""))
+            self.info.setText(tr("%d точок, рівні %d…%d з 0…255%s") % (
+                s["n"], s["min"], s["max"], tr("  - пласка лінія") if s["flat"] else ""))
         self.points.blockSignals(True)
         self.points.setValue(max(2, s["n"]))
         self.points.blockSignals(False)
@@ -362,8 +363,8 @@ class ArbEditor(QDialog):
 
     # --- файли на комп'ютері
     def open_csv(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Відкрити CSV", self.get("arb/dir", ""),
-                                              "CSV і текст (*.csv *.txt);;Усі файли (*)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("Відкрити CSV"), self.get("arb/dir", ""),
+                                              tr("CSV і текст (*.csv *.txt);;Усі файли (*)"))
         if path:
             self.load_path(path)
 
@@ -372,7 +373,7 @@ class ArbEditor(QDialog):
             with open(path, encoding="utf-8", errors="replace") as f:
                 v, note = A.import_text(f.read())
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Не вдалося відкрити", "%s\n\n%s" % (path, e))
+            QMessageBox.warning(self, tr("Не вдалося відкрити"), "%s\n\n%s" % (path, e))
             return
         self.push_undo()
         self.canvas.set_values(v)
@@ -380,22 +381,22 @@ class ArbEditor(QDialog):
         stem = os.path.splitext(os.path.basename(path))[0]
         if not A.check_name(stem):
             self.name.setText(stem)
-        self.status.setText("Відкрито %s: %s" % (os.path.basename(path), note))
+        self.status.setText(tr("Відкрито %s: %s") % (os.path.basename(path), note))
         self.refresh()
 
     def save_csv(self):
         start = os.path.join(self.get("arb/dir", ""), (self.name.text() or "wave") + ".csv")
-        path, _ = QFileDialog.getSaveFileName(self, "Зберегти CSV", start, "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("Зберегти CSV"), start, "CSV (*.csv)")
         if not path:
             return
         try:
             with open(path, "w", encoding="ascii", newline="\n") as f:
                 f.write(A.csv_text(self.canvas.values))
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Не вдалося зберегти", str(e))
+            QMessageBox.warning(self, tr("Не вдалося зберегти"), str(e))
             return
         self.put("arb/dir", os.path.dirname(path))
-        self.status.setText("Збережено: %s" % path)
+        self.status.setText(tr("Збережено: %s") % path)
 
     # --- диск приладу
     def find_disks(self):
@@ -413,7 +414,7 @@ class ArbEditor(QDialog):
         self.refresh_disk()
 
     def pick_disk(self):
-        path = QFileDialog.getExistingDirectory(self, "Корінь диска приладу", self.disk.currentText())
+        path = QFileDialog.getExistingDirectory(self, tr("Корінь диска приладу"), self.disk.currentText())
         if path:
             self.disk.setCurrentText(path)
 
@@ -421,15 +422,15 @@ class ArbEditor(QDialog):
         folder = self.disk.currentText().strip()
         self.disk_files.clear()
         if not folder:
-            self.disk_note.setText("Диск приладу не знайдено. Увімкніть на приладі USB ДИСК або ДИСК+COM "
-                                   "і натисніть ⟳, або виберіть теку вручну (…).")
+            self.disk_note.setText(tr("Диск приладу не знайдено. Увімкніть на приладі USB ДИСК або ДИСК+COM "
+                                   "і натисніть ⟳, або виберіть теку вручну (…)."))
         elif not os.path.isdir(folder):
-            self.disk_note.setText("Теки немає: %s" % folder)
+            self.disk_note.setText(tr("Теки немає: %s") % folder)
         else:
             files = A.disk_csv_files(folder)
             self.disk_files.addItems(files)
-            extra = "  - прилад бачить лише перші %d" % A.MAX_FILES if len(files) > A.MAX_FILES else ""
-            self.disk_note.setText("Файлів CSV у корені: %d з %d%s" % (len(files), A.MAX_FILES, extra))
+            extra = tr("  - прилад бачить лише перші %d") % A.MAX_FILES if len(files) > A.MAX_FILES else ""
+            self.disk_note.setText(tr("Файлів CSV у корені: %d з %d%s") % (len(files), A.MAX_FILES, extra))
         self.check_ready()
 
     def load_from_disk(self, item):
@@ -450,19 +451,19 @@ class ArbEditor(QDialog):
         name = self.name.text()
         existing = [f.lower() for f in A.disk_csv_files(folder)]
         if (name + ".csv").lower() in existing:
-            if QMessageBox.question(self, "Перезаписати?", "На диску вже є %s.csv. Перезаписати його?" % name) \
+            if QMessageBox.question(self, tr("Перезаписати?"), tr("На диску вже є %s.csv. Перезаписати його?") % name) \
                     != QMessageBox.StandardButton.Yes:
                 return
         try:
             path = A.write_to_disk(folder, name, self.canvas.values)
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Не записано", str(e))
+            QMessageBox.warning(self, tr("Не записано"), str(e))
             return
         with open(path, encoding="ascii") as f:          # перевірка: прилад прочитає те саме
             same = A.firmware_parse(f.read()) == A.to_bytes(self.canvas.values)
         self.put("arb/disk", folder)
         self.put("arb/name", name)
-        self.status.setText(("Записано %s (%d точок) і скинуто на диск. Перевірку пройдено." if same else
-                             "Записано %s, але файл читається інакше - спробуйте ще раз.")
+        self.status.setText((tr("Записано %s (%d точок) і скинуто на диск. Перевірку пройдено.") if same else
+                             tr("Записано %s, але файл читається інакше - спробуйте ще раз."))
                             % (os.path.basename(path), len(self.canvas.values)))
         self.refresh_disk()

@@ -13,6 +13,7 @@
 Клас UpstreamDevice має ті самі методи, що й openscope_link.Device, наскільки це дозволяє протокол;
 решта кидає LinkError з поясненням. Стан збирається з рядків, що приходять безперервно.
 """
+from i18n import tr
 import re
 import os
 import time
@@ -21,7 +22,7 @@ import openscope_link as L
 import serial
 
 PROTOCOL = "upstream"
-NOT_AVAILABLE = "недоступно з прошивкою upstream"
+NOT_AVAILABLE = tr("недоступно з прошивкою upstream")
 
 # назви режимів мультиметра upstream → номери як у DMM? форку (L.DMM_MODE_NAMES)
 DMM_NAMES = {"AUTO": 0, "DCV": 1, "ACV": 2, "RES": 3, "DIODE": 4, "CAP": 5, "LIVE": 6, "CONT": 7,
@@ -262,8 +263,8 @@ class UpstreamDevice:
         self.sent_gen = new
 
     # ------------------------------------------------------------- знімок екрана
-    SHOT_ERRORS = {"FULL": "диск приладу заповнений", "DIRFULL": "у корені диска немає місця для файлу",
-                   "BUSY": "ПК саме працює з диском приладу", "NOFS": "диск приладу не читається"}
+    SHOT_ERRORS = {"FULL": tr("диск приладу заповнений"), "DIRFULL": tr("у корені диска немає місця для файлу"),
+                   "BUSY": tr("ПК саме працює з диском приладу"), "NOFS": tr("диск приладу не читається")}
 
     def shot(self, timeout=8.0):
         """SHOT: прилад зберігає екран як IMG_NN.BMP на своєму диску. Повертає None (OK) або текст помилки."""
@@ -274,10 +275,10 @@ class UpstreamDevice:
             self.pump(0.2)
         r = self.shot_reply
         if r is None:
-            return "прилад не відповів на SHOT"
+            return tr("прилад не відповів на SHOT")
         if r[0] == "OK":
             return None
-        return self.SHOT_ERRORS.get(r[1] if len(r) > 1 else "", "прилад не зміг зберегти знімок")
+        return self.SHOT_ERRORS.get(r[1] if len(r) > 1 else "", tr("прилад не зміг зберегти знімок"))
 
     # ------------------------------------------------------------- немає в протоколі upstream
     def _na(self, *_a, **_k):

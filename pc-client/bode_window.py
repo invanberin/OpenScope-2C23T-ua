@@ -3,6 +3,7 @@
 Вимірювання йде в потоці зв'язку з приладом (Worker) як одне довге завдання: для кожної частоти генератор
 (синус) → осцилограф (CH1 - вхід схеми, CH2 - вихід) → bode.point(). Логіка без Qt - у bode.py.
 """
+from i18n import tr
 import math
 import os
 import time
@@ -51,7 +52,7 @@ class BodePlot(QWidget):
         g_lo = min([-40.0] + gains)
         g_hi = math.ceil(g_hi / 10) * 10
         g_lo = math.floor(g_lo / 10) * 10
-        panes = [(top, g_lo, g_hi, 10 if g_hi - g_lo <= 60 else 20, "дБ", T.CH[1], "gain_db"),
+        panes = [(top, g_lo, g_hi, 10 if g_hi - g_lo <= 60 else 20, tr("дБ"), T.CH[1], "gain_db"),
                  (top + ph + gap, -180.0, 180.0, 45, "°", T.MATH, "phase_deg")]
         p.setFont(T.mono(9))
         fm = p.fontMetrics()
@@ -70,7 +71,7 @@ class BodePlot(QWidget):
                         p.drawLine(int(x), int(y0), int(x), int(y0 + ph))
                         if y0 > top and m in (1, 2, 5):
                             p.setPen(QColor(T.MUTED))
-                            txt = " ".join(T.si(f, "Гц", 3))
+                            txt = " ".join(T.si(f, tr("Гц"), 3))
                             p.drawText(int(x - fm.horizontalAdvance(txt) / 2), int(y0 + ph + 14), txt)
                 d += 1
             v = lo
@@ -101,7 +102,7 @@ class BodePlot(QWidget):
                 p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             p.setPen(QColor(color))
             p.setFont(T.mono(10, True))
-            p.drawText(int(left + 8), int(y0 + 16), "Підсилення CH2/CH1" if key == "gain_db" else "Фаза CH2 − CH1")
+            p.drawText(int(left + 8), int(y0 + 16), tr("Підсилення CH2/CH1") if key == "gain_db" else tr("Фаза CH2 − CH1"))
             p.setFont(T.mono(9))
         fc = B.corner(pts)
         if fc:
@@ -110,12 +111,12 @@ class BodePlot(QWidget):
             p.drawLine(int(x), int(top), int(x), int(top + ph))
             p.setPen(QColor(T.WARN))
             p.setFont(T.mono(10, True))
-            p.drawText(int(min(x + 6, W - 150)), int(top + ph - 8), "−3 дБ: %s" % " ".join(T.si(fc, "Гц", 3)))
+            p.drawText(int(min(x + 6, W - 150)), int(top + ph - 8), tr("−3 дБ: %s") % " ".join(T.si(fc, tr("Гц"), 3)))
         if not self.points:
             p.setPen(QColor(T.MUTED))
             p.setFont(T.sans(12))
             p.drawText(QRectF(left, top, gw, ph), Qt.AlignmentFlag.AlignCenter,
-                       "Вихід генератора → вхід схеми і CH1, вихід схеми → CH2. Потім «Почати».")
+                       tr("Вихід генератора → вхід схеми і CH1, вихід схеми → CH2. Потім «Почати»."))
 
 
 class BodeWindow(QWidget):
@@ -124,7 +125,7 @@ class BodeWindow(QWidget):
     def __init__(self, main):
         super().__init__(None, Qt.WindowType.Window)
         self.main = main
-        self.setWindowTitle("АЧХ (діаграма Боде) - 2C23T Control")
+        self.setWindowTitle(tr("АЧХ (діаграма Боде) - 2C23T Control"))
         self.setStyleSheet(T.stylesheet())
         self.resize(900, 620)
         self.points = []
@@ -144,20 +145,20 @@ class BodeWindow(QWidget):
         self.f_stop = QSpinBox()
         for w, val in ((self.f_start, num("start", 100)), (self.f_stop, num("stop", 100000))):
             w.setRange(1, 2000000)
-            w.setSuffix(" Гц")
+            w.setSuffix(tr(" Гц"))
             w.setValue(int(val))
         self.per_dec = QSpinBox()
         self.per_dec.setRange(2, 30)
         self.per_dec.setValue(int(num("per_decade", 8)))
-        self.per_dec.setSuffix(" точок/декаду")
+        self.per_dec.setSuffix(tr(" точок/декаду"))
         self.amp = QDoubleSpinBox()
         self.amp.setRange(0.1, 3.3)
         self.amp.setSingleStep(0.1)
         self.amp.setDecimals(1)
         self.amp.setValue(num("amp", 2.0))
-        self.amp.setSuffix(" В")
-        self.amp.setToolTip("Амплітуда генератора (розмах від 0). Для підсилювачів - менша, щоб вихід не обмежувався")
-        self.go_btn = QPushButton("▶ Почати")
+        self.amp.setSuffix(tr(" В"))
+        self.amp.setToolTip(tr("Амплітуда генератора (розмах від 0). Для підсилювачів - менша, щоб вихід не обмежувався"))
+        self.go_btn = QPushButton(tr("▶ Почати"))
         self.go_btn.setObjectName("Connect")
         self.go_btn.clicked.connect(self.start_stop)
         self.csv_btn = QPushButton("CSV…")
@@ -165,7 +166,7 @@ class BodeWindow(QWidget):
         self.png_btn = QPushButton("PNG…")
         self.png_btn.clicked.connect(self.save_png)
         row = QHBoxLayout()
-        for w in (T.muted("від"), self.f_start, T.muted("до"), self.f_stop, self.per_dec, T.muted("амплітуда"),
+        for w in (T.muted(tr("від")), self.f_start, T.muted(tr("до")), self.f_stop, self.per_dec, T.muted(tr("амплітуда")),
                   self.amp, self.go_btn):
             row.addWidget(w)
         row.addStretch(1)
@@ -178,12 +179,12 @@ class BodeWindow(QWidget):
         v.addWidget(self.info)
         self.plot = BodePlot()
         v.addWidget(self.plot, 1)
-        v.addWidget(T.muted("Прилад сам перемикається між генератором і осцилографом для кожної частоти (~3-4 с на "
+        v.addWidget(T.muted(tr("Прилад сам перемикається між генератором і осцилографом для кожної частоти (~3-4 с на "
                             "точку) і підбирає В/под каналів. Генератор дає синус від 0 до амплітуди - постійна "
                             "складова не заважає: на час вимірювання обидва канали в режимі AC (на десятках Гц "
                             "вхід AC сам трохи послаблює сигнал - на обох каналах однаково, не перевірено). "
                             "Межа зверху - частота генератора приладу й ~50 Мвиб/с АЦП. Налаштування осцилографа "
-                            "після вимірювання повертаються. На приладі не перевірено.", True))
+                            "після вимірювання повертаються. На приладі не перевірено."), True))
         for w in (self.f_start, self.f_stop, self.per_dec, self.amp):
             w.valueChanged.connect(self.update_plan)
         self.update_plan()
@@ -195,9 +196,9 @@ class BodeWindow(QWidget):
     def update_plan(self, *_):
         fs = self.freqs()
         bad = [f for f in fs if B.pick_timebase(f)[0] is None]
-        txt = "%d частот, орієнтовно %d с." % (len(fs), len(fs) * 4)
+        txt = tr("%d частот, орієнтовно %d с.") % (len(fs), len(fs) * 4)
         if bad:
-            txt += " Завеликі для осцилографа (буде пропущено): від %s." % " ".join(T.si(bad[0], "Гц", 3))
+            txt += tr(" Завеликі для осцилографа (буде пропущено): від %s.") % " ".join(T.si(bad[0], tr("Гц"), 3))
         if not self.running:
             self.info.setText(txt)
         st = self.main.settings
@@ -205,7 +206,7 @@ class BodeWindow(QWidget):
             st.setValue("bode/" + key, w.value())
 
     def update_buttons(self):
-        self.go_btn.setText("■ Зупинити" if self.running else "▶ Почати")
+        self.go_btn.setText(tr("■ Зупинити") if self.running else tr("▶ Почати"))
         for w in (self.f_start, self.f_stop, self.per_dec, self.amp):
             w.setEnabled(not self.running)
         self.csv_btn.setEnabled(bool(self.points) and not self.running)
@@ -214,15 +215,15 @@ class BodeWindow(QWidget):
     def start_stop(self):
         if self.running:
             self.cancel = True
-            self.info.setText("Зупиняю після поточної частоти…")
+            self.info.setText(tr("Зупиняю після поточної частоти…"))
             return
         w = self.main.worker
         if not w:
-            QMessageBox.information(self, "АЧХ", "Спершу підключіться до приладу.")
+            QMessageBox.information(self, tr("АЧХ"), tr("Спершу підключіться до приладу."))
             return
         if self.main.dev_info.get("protocol") == "upstream":
-            QMessageBox.information(self, "АЧХ", "З прошивкою upstream АЧХ недоступна: потрібні повний буфер і "
-                                                 "налаштування осцилографа з ПК (прошивка u17 або u2.0).")
+            QMessageBox.information(self, tr("АЧХ"), tr("З прошивкою upstream АЧХ недоступна: потрібні повний буфер і "
+                                                 "налаштування осцилографа з ПК (прошивка u17 або u2.0)."))
             return
         fs = self.freqs()
         self.points = []
@@ -249,7 +250,7 @@ class BodeWindow(QWidget):
                     break
                 tb, _spp = B.pick_timebase(f)
                 if tb is None:
-                    emit({"skip": f, "n": n, "total": len(fs), "why": "завелика частота для осцилографа"})
+                    emit({"skip": f, "n": n, "total": len(fs), "why": tr("завелика частота для осцилографа")})
                     continue
                 dev.key("F3_LONG")
                 time.sleep(0.8)
@@ -284,7 +285,7 @@ class BodeWindow(QWidget):
                         pt = B.point(a["channels"][0]["volts"], a["channels"][1]["volts"], a["period_ns"], f)
                         break
                 emit({"point": pt, "f": f, "n": n, "total": len(fs)} if pt else
-                     {"skip": f, "n": n, "total": len(fs), "why": "не вдалося підібрати В/под або немає даних каналів"})
+                     {"skip": f, "n": n, "total": len(fs), "why": tr("не вдалося підібрати В/под або немає даних каналів")})
         except Exception as e:                       # noqa: BLE001
             emit({"error": str(e)})
         finally:
@@ -305,18 +306,18 @@ class BodeWindow(QWidget):
             self.points.append(e["point"])
             self.plot.set_points(self.points)
             q = e["point"]
-            self.info.setText("%d / %d: %s - %+.2f дБ, %+.1f°" % (
-                e["n"] + 1, e["total"], " ".join(T.si(q["freq"], "Гц", 4)), q["gain_db"] or 0, q["phase_deg"] or 0))
+            self.info.setText(tr("%d / %d: %s - %+.2f дБ, %+.1f°") % (
+                e["n"] + 1, e["total"], " ".join(T.si(q["freq"], tr("Гц"), 4)), q["gain_db"] or 0, q["phase_deg"] or 0))
         elif "skip" in e:
-            self.info.setText("%d / %d: %s пропущено - %s" % (e["n"] + 1, e["total"],
-                                                             " ".join(T.si(e["skip"], "Гц", 3)), e["why"]))
+            self.info.setText(tr("%d / %d: %s пропущено - %s") % (e["n"] + 1, e["total"],
+                                                             " ".join(T.si(e["skip"], tr("Гц"), 3)), e["why"]))
         elif "error" in e:
-            self.info.setText("Помилка: " + e["error"])
+            self.info.setText(tr("Помилка: ") + e["error"])
         elif "done" in e:
             self.running = False
             fc = B.corner(self.points)
-            self.info.setText("Готово: %d точок%s. Генератор вимкнено, налаштування осцилографа повернуто." % (
-                len(self.points), (", −3 дБ на %s" % " ".join(T.si(fc, "Гц", 3))) if fc else ""))
+            self.info.setText(tr("Готово: %d точок%s. Генератор вимкнено, налаштування осцилографа повернуто.") % (
+                len(self.points), (tr(", −3 дБ на %s") % " ".join(T.si(fc, tr("Гц"), 3))) if fc else ""))
             self.update_buttons()
         if "point" in e or "skip" in e:
             self.update_buttons()
@@ -329,17 +330,17 @@ class BodeWindow(QWidget):
             self.update_buttons()
 
     def save_csv(self):
-        path = self.main.save_path("Зберегти АЧХ", "АЧХ-%s.csv" % time.strftime("%Y%m%d-%H%M%S"), "CSV (*.csv)")
+        path = self.main.save_path(tr("Зберегти АЧХ"), tr("АЧХ-%s.csv") % time.strftime("%Y%m%d-%H%M%S"), "CSV (*.csv)")
         if path:
             try:
                 B.save_csv(path, self.points, "amplitude %.1f V" % self.amp.value())
             except OSError as e:
-                QMessageBox.warning(self, "Помилка", str(e))
+                QMessageBox.warning(self, tr("Помилка"), str(e))
                 return
-            self.main.notify("Збережено АЧХ: " + path, saved=path)
+            self.main.notify(tr("Збережено АЧХ: ") + path, saved=path)
 
     def save_png(self):
-        path = self.main.save_path("Зберегти графік АЧХ", "АЧХ-%s.png" % time.strftime("%Y%m%d-%H%M%S"),
+        path = self.main.save_path(tr("Зберегти графік АЧХ"), tr("АЧХ-%s.png") % time.strftime("%Y%m%d-%H%M%S"),
                                    "PNG (*.png)")
         if path and self.plot.grab().save(path):
-            self.main.notify("Збережено графік АЧХ: " + path, saved=os.path.abspath(path))
+            self.main.notify(tr("Збережено графік АЧХ: ") + path, saved=os.path.abspath(path))

@@ -6,6 +6,8 @@
 import math
 import os
 
+from i18n import tr
+
 # одиниці приладу (src/dmm.c пише їх великими літерами: MV - мілівольти, MOHM - мегаоми, MA - міліампери,
 # MF - мілліфаради) → (множник, основна одиниця)
 UNITS = {"V": (1.0, "В"), "MV": (1e-3, "В"),
@@ -87,7 +89,7 @@ class Tolerance:
 def out_of_tolerance_path(path):
     """мультиметр-1.csv -> мультиметр-1-поза-допуском.csv"""
     root, ext = os.path.splitext(path)
-    return root + "-поза-допуском" + (ext or ".csv")
+    return root + tr("-поза-допуском") + (ext or ".csv")
 
 
 def write_log(path, rows, limits=None):

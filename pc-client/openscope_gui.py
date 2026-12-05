@@ -21,6 +21,9 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
                              QSpinBox, QStackedWidget, QTabBar, QTabWidget, QToolButton, QTreeWidget,
                              QTreeWidgetItem, QVBoxLayout, QWidget)
 
+import i18n
+i18n.init()                                        # мова - до імпорту модулів інтерфейсу
+from i18n import tr
 import arb_editor
 import arb_wave
 import bode_window
@@ -43,7 +46,7 @@ def vdiv_mv(idx, probe_x10):
 
 
 def mv_text(mv):
-    return ("%g В" % (mv / 1000.0)) if mv >= 1000 else ("%d мВ" % mv)
+    return (tr("%g В") % (mv / 1000.0)) if mv >= 1000 else (tr("%d мВ") % mv)
 
 
 def vdiv_label(idx, probe_x10):
@@ -52,14 +55,14 @@ def vdiv_label(idx, probe_x10):
 
 def tb_text(code):
     """'2US' -> '2 мкс'."""
-    for suf, ua in (("NS", "нс"), ("US", "мкс"), ("MS", "мс"), ("S", "с")):
+    for suf, ua in (("NS", tr("нс")), ("US", tr("мкс")), ("MS", tr("мс")), ("S", tr("с"))):
         if code.endswith(suf):
             return "%s %s" % (code[:-len(suf)], ua)
     return code
 
 
 def volts_text(v, digits=4):
-    num, unit = T.si(v, "В", digits)
+    num, unit = T.si(v, tr("В"), digits)
     return num + " " + unit
 
 
@@ -148,7 +151,7 @@ class Worker(QThread):
 
     def log_diag(self, dev, when):
         try:
-            self.log("лічильники приладу (%s): %s" % (when, dev.diag()))
+            self.log(tr("лічильники приладу (%s): %s") % (when, dev.diag()))
         except link.LinkError:
             pass                                             # older firmware has no DIAG?
 
@@ -176,27 +179,27 @@ class Worker(QThread):
                 dev.close()
                 if protocol == "fork":
                     raise
-            self.status.emit("Протокол форку не відповів, пробую протокол upstream…")
+            self.status.emit(tr("Протокол форку не відповів, пробую протокол upstream…"))
         dev = upstream_link.UpstreamDevice(self.port)
         try:
             dev.identify()
         except link.LinkError:
             dev.close()
-            raise link.LinkError("прилад не відповів ні протоколом форку, ні протоколом upstream")
+            raise link.LinkError(tr("прилад не відповів ні протоколом форку, ні протоколом upstream"))
         return dev, dev.idn()
 
     def run(self):
         try:
             dev, idn = self.open_device()
             self.protocol = dev.protocol
-            self.status.emit("Підключено: " + idn)
+            self.status.emit(tr("Підключено: ") + idn)
             try:
                 fw = dev.version()                           # u14+
             except link.LinkError:
                 fw = ""
             self.info.emit({"idn": idn, "fw": fw, "protocol": dev.protocol})
             if dev.caps["diag"]:
-                self.log_diag(dev, "початок сеансу")
+                self.log_diag(dev, tr("початок сеансу"))
             try:
                 self.waves.emit(dev.gen_waves())
                 self.has_gen = True
@@ -213,13 +216,13 @@ class Worker(QThread):
                         try:
                             self.jobs.get_nowait()(dev)
                         except link.LinkError as e:
-                            self.status.emit("Помилка пристрою: %s" % e)
+                            self.status.emit(tr("Помилка пристрою: %s") % e)
                     self.dmm.emit(dev.dmm())
                     if tick % 6 == 0 and dev.caps["scope_cfg"]:
                         try:
                             self.cfg.emit(dev.scope_cfg())
                         except link.LinkError as e:
-                            self.status.emit("Налаштування недоступні: %s" % e)
+                            self.status.emit(tr("Налаштування недоступні: %s") % e)
                     if self.want_scope:
                         self.scope.emit(self.read_scope(dev))
                     if self.has_gen and tick % 5 == 2:
@@ -239,13 +242,13 @@ class Worker(QThread):
                         self.screen.emit(dev.screen())
                         self.last_frame_ms = int((time.monotonic() - t0) * 1000)
                     if errors:
-                        self.status.emit("Зв'язок відновлено")
+                        self.status.emit(tr("Зв'язок відновлено"))
                     errors = 0
                 except (link.LinkError, link.serial.SerialException, OSError) as e:
                     errors += 1
                     self.total_errors += 1
-                    self.log("ПОМИЛКА під час '%s': %s (поспіль: %d)" % (dev.last_cmd, e, errors))
-                    self.status.emit("Збій зв'язку (%s), відновлюю… [%d]" % (e, errors))
+                    self.log(tr("ПОМИЛКА під час '%s': %s (поспіль: %d)") % (dev.last_cmd, e, errors))
+                    self.status.emit(tr("Збій зв'язку (%s), відновлюю… [%d]") % (e, errors))
                     if errors >= 5:
                         raise
                     if errors == 1:
@@ -253,7 +256,7 @@ class Worker(QThread):
                     else:
                         # still silent: close and reopen the port (a fresh DTR cycle resets
                         # both the Windows driver state and the instrument's USB buffers)
-                        self.log("перевідкриваю порт")
+                        self.log(tr("перевідкриваю порт"))
                         try:
                             dev.close()
                         except Exception:                    # noqa: BLE001
@@ -261,11 +264,11 @@ class Worker(QThread):
                         self.msleep(800)
                         try:
                             dev, _ = self.open_device(self.protocol)
-                            self.log("порт перевідкрито, зв'язок відновлено")
+                            self.log(tr("порт перевідкрито, зв'язок відновлено"))
                             if dev.caps["diag"]:
-                                self.log_diag(dev, "після відновлення")
+                                self.log_diag(dev, tr("після відновлення"))
                         except (link.LinkError, link.serial.SerialException, OSError) as e2:
-                            self.log("не вдалося перевідкрити: %s" % e2)
+                            self.log(tr("не вдалося перевідкрити: %s") % e2)
                 tick += 1
                 self.msleep(100)
         except Exception as e:                           # noqa: BLE001
@@ -330,7 +333,7 @@ class ScopeView(QWidget):
         op = {1: lambda x, y: x + y, 2: lambda x, y: x - y, 3: lambda x, y: x * y}[self.math_mode]
         v = [op(x, y) for x, y in zip(a["volts"][:n], b["volts"][:n])]
         hi, lo = max(v), min(v)
-        unit = "В²" if self.math_mode == 3 else "В"
+        unit = tr("В²") if self.math_mode == 3 else tr("В")
         span = 2 * max(abs(hi), abs(lo))
         name = ("CH1+CH2", "CH1−CH2", "CH1×CH2")[self.math_mode - 1]
         self.math = {"volts": v, "vdiv": self.nice_div(span), "unit": unit, "name": name,
@@ -437,7 +440,7 @@ class ScopeView(QWidget):
     def cursor_lines(self, gy, gh):
         """Рядки табло курсорів: [(текст, колір)]."""
         def t_txt(t):
-            num, unit = T.si(t, "с", 4)
+            num, unit = T.si(t, tr("с"), 4)
             return "%s%s %s" % ("+" if t > 0 else "", num, unit)
 
         d = self.data
@@ -446,12 +449,12 @@ class ScopeView(QWidget):
         if self.cursor_mode == 1:
             rng = self.shown()
             if not rng:
-                return [("Курсори часу: немає кадру", T.MUTED)]
+                return [(tr("Курсори часу: немає кадру"), T.MUTED)]
             c = SM.time_cursors(self.cur_x, rng[0], rng[1], d["period_ns"], d.get("trig"))
-            origin = "від тригера" if d.get("trig") is not None else "від початку"
+            origin = tr("від тригера") if d.get("trig") is not None else tr("від початку")
             out = [("X1 %s   X2 %s  (%s)" % (t_txt(c["t"][0]), t_txt(c["t"][1]), origin), T.TEXT_BRIGHT),
                    ("ΔX %s   1/ΔX %s" % (t_txt(c["dt"]).lstrip("+"),
-                                         " ".join(T.si(c["freq"], "Гц", 4)) if c["freq"] else "---"), T.TEXT_BRIGHT)]
+                                         " ".join(T.si(c["freq"], tr("Гц"), 4)) if c["freq"] else "---"), T.TEXT_BRIGHT)]
             for i, ch in enumerate(d["channels"]):
                 if not ch["enabled"] or not ch["volts"]:
                     continue
@@ -470,14 +473,14 @@ class ScopeView(QWidget):
         i = self.cursor_ch
         if i == 2:
             if not self.math:
-                return [("Курсори M: увімкніть математику (M = CH1 + CH2 тощо)", T.MUTED)]
+                return [(tr("Курсори M: увімкніть математику (M = CH1 + CH2 тощо)"), T.MUTED)]
             m = self.math
             v = [(gy + gh / 2 - (gy + gh * f)) / (gh / 8) * m["vdiv"] for f in self.cur_y]
             return [("M  Y1 %s   Y2 %s" % (" ".join(T.si(v[0], m["unit"], 4)), " ".join(T.si(v[1], m["unit"], 4))),
                      T.MATH), ("ΔY %s" % " ".join(T.si(v[0] - v[1], m["unit"], 4)), T.MATH)]
         vdiv = self.ch_vdiv(i)
         if not vdiv:
-            return [("Курсори напруги: немає даних каналу", T.MUTED)]
+            return [(tr("Курсори напруги: немає даних каналу"), T.MUTED)]
         z = self.ch_zero(i, gy, gh)
         v = [(z - (gy + gh * f)) / (gh / 8) * vdiv for f in self.cur_y]
         return [("CH%d  Y1 %s   Y2 %s" % (i + 1, volts_text(v[0]), volts_text(v[1])), T.CH[i]),
@@ -487,16 +490,16 @@ class ScopeView(QWidget):
         """XY: вертикальні курсори - напруга CH1 (вісь X), горизонтальні - CH2 (вісь Y); нуль у центрі."""
         d = self.data
         if not d or not d.get("valid"):
-            return [("XY: немає кадру", T.MUTED)]
+            return [(tr("XY: немає кадру"), T.MUTED)]
         a, b = d["channels"]
         if self.cursor_mode == 1:
             if not a["vdiv_mv"]:
-                return [("XY: немає даних CH1", T.MUTED)]
+                return [(tr("XY: немає даних CH1"), T.MUTED)]
             v = [(f - 0.5) * 12 * a["vdiv_mv"] / 1000.0 for f in self.cur_x]
             return [("X (CH1)  X1 %s   X2 %s" % (volts_text(v[0]), volts_text(v[1])), T.CH[0]),
                     ("ΔX %s" % volts_text(v[1] - v[0]), T.CH[0])]
         if not b["vdiv_mv"]:
-            return [("XY: немає даних CH2", T.MUTED)]
+            return [(tr("XY: немає даних CH2"), T.MUTED)]
         v = [(0.5 - f) * 8 * b["vdiv_mv"] / 1000.0 for f in self.cur_y]
         return [("Y (CH2)  Y1 %s   Y2 %s" % (volts_text(v[0]), volts_text(v[1])), T.CH[1]),
                 ("ΔY %s" % volts_text(v[0] - v[1]), T.CH[1])]
@@ -536,7 +539,7 @@ class ScopeView(QWidget):
         p.drawText(2, int(zero) - 7, 14, 14, Qt.AlignmentFlag.AlignCenter, "M")
         u = m["unit"]
         me = m["meas"]
-        txt = "M = %s  %s %s/под   Vpp %s %s   сер. %s %s   RMS %s %s" % (
+        txt = tr("M = %s  %s %s/под   Vpp %s %s   сер. %s %s   RMS %s %s") % (
             m["name"], *T.si(m["vdiv"], u, 3), *T.si(me["vpp"], u, 3), *T.si(me["mean"], u, 3),
             *T.si(me["rms"], u, 3))
         p.setFont(T.mono(10, True))
@@ -555,7 +558,7 @@ class ScopeView(QWidget):
         p.setFont(T.mono(11, True))
         if not (a["enabled"] and b["enabled"] and a["volts"] and b["volts"] and a["vdiv_mv"] and b["vdiv_mv"]):
             p.setPen(QColor(T.MUTED))
-            p.drawText(QRectF(gx, gy, gw, gh), Qt.AlignmentFlag.AlignCenter, "XY: потрібні обидва канали")
+            p.drawText(QRectF(gx, gy, gw, gh), Qt.AlignmentFlag.AlignCenter, tr("XY: потрібні обидва канали"))
             return
         n = min(len(a["volts"]), len(b["volts"]))
         sx = (gw / 12) / (a["vdiv_mv"] / 1000.0)
@@ -574,9 +577,9 @@ class ScopeView(QWidget):
         p.drawPath(path)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         p.setPen(QColor(T.CH[0]))
-        p.drawText(gx + gw - 170, gy + gh - 8, "X: CH1 %s/под" % mv_text(a["vdiv_mv"]))
+        p.drawText(gx + gw - 170, gy + gh - 8, tr("X: CH1 %s/под") % mv_text(a["vdiv_mv"]))
         p.setPen(QColor(T.CH[1]))
-        p.drawText(gx + gw - 170, gy + 18, "Y: CH2 %s/под" % mv_text(b["vdiv_mv"]))
+        p.drawText(gx + gw - 170, gy + 18, tr("Y: CH2 %s/под") % mv_text(b["vdiv_mv"]))
 
     def draw_refs(self, p, gx, gy, gw, gh):
         """Опорні кадри: тонкі лінії кольору R1 / R2 (CH1 суцільна, CH2 пунктир) у масштабі живих каналів і
@@ -741,23 +744,23 @@ class ScopeView(QWidget):
             for i in range(2):
                 b = 6 + i * 5
                 txt = "CH%d %s %s %s" % (i + 1, vdiv_label(cfg[b + 2], cfg[b + 1]), "DC" if cfg[b + 3] else "AC",
-                                         "10X" if cfg[b + 1] else "1X") if cfg[b] else "CH%d ВИМК" % (i + 1)
+                                         "10X" if cfg[b + 1] else "1X") if cfg[b] else tr("CH%d ВИМК") % (i + 1)
                 put(txt, T.CH[i] if cfg[b] else T.FAINT)
-            put("%s/под" % tb_text(link.TIMEBASES[min(cfg[0], len(link.TIMEBASES) - 1)]), T.TEXT)
+            put(tr("%s/под") % tb_text(link.TIMEBASES[min(cfg[0], len(link.TIMEBASES) - 1)]), T.TEXT)
             sr = self.sample_rate()
             if sr and W > 700:
-                num, unit = T.si(sr, "Виб/с", 3)
+                num, unit = T.si(sr, tr("Виб/с"), 3)
                 put("%s %s" % (num, unit), T.TEXT)
             put("● RUN" if running else "■ HOLD", T.GOOD if running else T.BAD, sep=False)
             src = cfg[2] - 1
             lvl = (cfg[4] - 128) * vdiv_mv(cfg[8 + src * 5], cfg[7 + src * 5]) / link.COUNTS_PER_DIV / 1000.0
-            trig = "Тригер: CH%d %s %s" % (src + 1, "↘" if cfg[3] else "↗", volts_text(lvl, 3))
+            trig = tr("Тригер: CH%d %s %s") % (src + 1, "↘" if cfg[3] else "↗", volts_text(lvl, 3))
             tw = fm.horizontalAdvance(trig)
             if W - tw - 10 > x + 10:
                 p.setPen(QColor(T.CH[src]))
                 p.drawText(W - tw - 10, base, trig)
         else:
-            put("OpenScope 2C23T · осцилограф", T.MUTED, sep=False)
+            put(tr("OpenScope 2C23T · осцилограф"), T.MUTED, sep=False)
 
         # grid: 12 x 8 divisions, centre lines with ticks
         p.setPen(QPen(QColor(T.GRID), 1, Qt.PenStyle.DotLine))
@@ -794,11 +797,11 @@ class ScopeView(QWidget):
             p.setFont(T.sans(14, True))
             r = QRectF(gx, gy + gh / 2 - 62, gw, 30)
             if not self.connected:
-                p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Прилад не підключено")
-                hint = "Підключи USB-кабель, вибери порт унизу й натисни «Підключитись»"
+                p.drawText(r, Qt.AlignmentFlag.AlignCenter, tr("Прилад не підключено"))
+                hint = tr("Підключи USB-кабель, вибери порт унизу й натисни «Підключитись»")
             else:
-                p.drawText(r, Qt.AlignmentFlag.AlignCenter, "Немає даних осцилографа")
-                hint = "Прилад має бути в режимі осцилографа (Y-T, не ROLL), у стані RUN"
+                p.drawText(r, Qt.AlignmentFlag.AlignCenter, tr("Немає даних осцилографа"))
+                hint = tr("Прилад має бути в режимі осцилографа (Y-T, не ROLL), у стані RUN")
             p.setFont(T.sans(12))
             p.setPen(QColor(T.FAINT))
             p.drawText(QRectF(gx, gy + gh / 2 - 34, gw, 24), Qt.AlignmentFlag.AlignCenter, hint)
@@ -860,7 +863,7 @@ class ScopeView(QWidget):
         if d and d.get("full") and d.get("valid"):
             p.setPen(QColor(T.FAINT))
             p.setFont(T.mono(10))
-            txt = "%d точок · %s" % (d["count"], "весь буфер" if self.show_all else "вікно %d" % d["view_count"])
+            txt = tr("%d точок · %s") % (d["count"], tr("весь буфер") if self.show_all else tr("вікно %d") % d["view_count"])
             p.drawText(gx + 6, gy + gh - 6, txt)
 
         if self.annotations:
@@ -878,7 +881,7 @@ class SpectrumView(QWidget):
         super().__init__()
         self.setMinimumSize(360, 130)
         self.setMouseTracking(True)
-        self.window_name = "Ганна"
+        self.window_name = "Ганна"                 # внутрішня назва вікна (scope_math.WINDOWS); показ - tr()
         self.log_f = False
         self.acc = [SM.SpectrumAccumulator(), SM.SpectrumAccumulator()]
         self.specs = [None, None]
@@ -965,12 +968,12 @@ class SpectrumView(QWidget):
         p.setFont(T.mono(11, True))
         sp0 = next((s for s in self.specs if s), None)
         mode = self.acc[0].mode
-        head = "Спектр · вікно %s · %s" % (self.window_name, mode)
+        head = tr("Спектр · вікно %s · %s") % (tr(self.window_name), tr(mode))
         if sp0:
             used = max(a.frames_used() for a in self.acc)
             if mode.startswith("Усереднення"):
                 head += " (%d/%s)" % (used, mode.split()[-1])
-            head += " · крок %s · %d точок" % (" ".join(T.si(sp0["df"], "Гц", 3)), sp0["n"])
+            head += tr(" · крок %s · %d точок") % (" ".join(T.si(sp0["df"], tr("Гц"), 3)), sp0["n"])
         p.setPen(QColor(T.TEXT))
         p.drawText(8, 16, head)
         head_end = 8 + p.fontMetrics().horizontalAdvance(head)
@@ -980,7 +983,7 @@ class SpectrumView(QWidget):
             p.setPen(QColor(T.MUTED))
             p.setFont(T.sans(13, True))
             p.drawText(QRectF(gx, gy, gw, gh), Qt.AlignmentFlag.AlignCenter,
-                       "Немає даних для спектра" if self.connected else "Прилад не підключено")
+                       tr("Немає даних для спектра") if self.connected else tr("Прилад не підключено"))
             return
         f0, f1 = rng
         top_db = max([max(SM.dbv(v) for v in s["rms"]) for s in self.specs if s] + [-60.0])
@@ -1018,7 +1021,7 @@ class SpectrumView(QWidget):
             p.setPen(QPen(QColor(T.GRID), 1, Qt.PenStyle.DotLine))
             p.drawLine(x, gy, x, gy + gh)
             if label:
-                num, unit = T.si(f, "Гц", 3)
+                num, unit = T.si(f, tr("Гц"), 3)
                 txt = num + " " + unit
                 tw = fm.horizontalAdvance(txt)
                 p.setPen(QColor(T.FAINT))
@@ -1029,7 +1032,7 @@ class SpectrumView(QWidget):
         p.translate(11, gy + gh / 2)
         p.rotate(-90)
         p.setPen(QColor(T.FAINT))
-        p.drawText(-40, -6, 80, 12, Qt.AlignmentFlag.AlignCenter, "дБВ")
+        p.drawText(-40, -6, 80, 12, Qt.AlignmentFlag.AlignCenter, tr("дБВ"))
         p.restore()
 
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -1064,7 +1067,7 @@ class SpectrumView(QWidget):
                 x, y = int(self.f_to_x(f, f0, f1, gx, gw)), int(y_of(db))
                 p.setPen(col)
                 p.drawText(x - 6, y - 14, 12, 12, Qt.AlignmentFlag.AlignCenter, str(k + 1))
-                lines.append(("CH%d %d: %s  %.1f дБВ  %s" % (i + 1, k + 1, " ".join(T.si(f, "Гц", 5)), db,
+                lines.append((tr("CH%d %d: %s  %.1f дБВ  %s") % (i + 1, k + 1, " ".join(T.si(f, tr("Гц"), 5)), db,
                                                               volts_text(v, 3)), T.CH[i]))
             extra = "DC %s" % volts_text(sp["dc"], 3)
             if self.thd[i] is not None and len(self.peaks[i]) > 1:
@@ -1090,11 +1093,11 @@ class SpectrumView(QWidget):
             f = self.x_to_f(self.hover_x, f0, f1, gx, gw)
             p.setPen(QPen(QColor(T.GRID_MID), 1, Qt.PenStyle.DashLine))
             p.drawLine(int(self.hover_x), gy, int(self.hover_x), gy + gh)
-            parts = [" ".join(T.si(f, "Гц", 4))]
+            parts = [" ".join(T.si(f, tr("Гц"), 4))]
             for i, sp in enumerate(self.specs):
                 if sp:
                     k = min(max(int(round(f / sp["df"])), 1), len(sp["rms"]) - 1)
-                    parts.append("CH%d %.1f дБВ" % (i + 1, SM.dbv(sp["rms"][k])))
+                    parts.append(tr("CH%d %.1f дБВ") % (i + 1, SM.dbv(sp["rms"][k])))
             txt = "   ".join(parts)
             p.setFont(T.mono(11, True))
             tw = p.fontMetrics().horizontalAdvance(txt)
@@ -1139,7 +1142,7 @@ class DmmGraph(QWidget):
         if len(self.points) < 2:
             p.setPen(QColor(T.MUTED))
             p.setFont(T.sans(12))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Графік з'явиться після кількох вимірів")
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, tr("Графік з'явиться після кількох вимірів"))
             return
         t_end = self.points[-1][0]
         t_start = max(self.points[0][0], t_end - 300)        # останні 5 хвилин
@@ -1155,8 +1158,8 @@ class DmmGraph(QWidget):
         for j in range(5):
             val = vmax - (vmax - vmin) * j / 4
             p.drawText(4, int(top + gh * j / 4 + 4), "%.5g %s" % (val, unit))
-        p.drawText(left, H - 7, "-%.0f с" % span_t)
-        p.drawText(left + gw - 30, H - 7, "зараз")
+        p.drawText(left, H - 7, tr("-%.0f с") % span_t)
+        p.drawText(left + gw - 30, H - 7, tr("зараз"))
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         path = QPainterPath()
         for k, (t, v) in enumerate(pts):
@@ -1321,9 +1324,9 @@ class StatusLine(QFrame):
 
     def set_connected(self, on, port=""):
         if on:
-            self.set_part(self.conn, "● Підключено %s" % port, T.GOOD)
+            self.set_part(self.conn, tr("● Підключено %s") % port, T.GOOD)
         else:
-            self.set_part(self.conn, "○ Не підключено", T.MUTED)
+            self.set_part(self.conn, tr("○ Не підключено"), T.MUTED)
             for w in self.parts[1:]:
                 self.set_part(w, "")
 
@@ -1393,12 +1396,12 @@ def hbox(*widgets, spacing=6, stretch_at=None):
 
 # =============================================================================
 class Main(QMainWindow):
-    TABS = [("Осцилограф", "scope"), ("Рецепти вимірювань", "recipes"), ("Мультиметр", "dmm"),
-            ("Генератор", "gen"), ("Екран і кнопки", "screen"), ("Журнал", "log")]
+    TABS = [(tr("Осцилограф"), "scope"), (tr("Рецепти вимірювань"), "recipes"), (tr("Мультиметр"), "dmm"),
+            (tr("Генератор"), "gen"), (tr("Екран і кнопки"), "screen"), (tr("Журнал"), "log")]
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("2C23T Control %s - програма для FNIRSI 2C23T" % paths.APP_VERSION)
+        self.setWindowTitle(tr("2C23T Control %s - програма для FNIRSI 2C23T") % paths.APP_VERSION)
         self.worker = None
         self.last_edit = 0.0
         self.cfg_cache = None
@@ -1438,11 +1441,11 @@ class Main(QMainWindow):
         fl.setSpacing(6)
         self.ports = QComboBox()
         self.ports.setMinimumWidth(200)
-        self.ports.setToolTip("COM-порт приладу")
+        self.ports.setToolTip(tr("COM-порт приладу"))
         refresh = QPushButton("⟳")
-        refresh.setToolTip("Оновити список портів")
+        refresh.setToolTip(tr("Оновити список портів"))
         refresh.clicked.connect(self.fill_ports)
-        self.connect_btn = QPushButton("Підключитись")
+        self.connect_btn = QPushButton(tr("Підключитись"))
         self.connect_btn.setObjectName("Connect")
         self.connect_btn.setMinimumWidth(110)
         self.connect_btn.clicked.connect(self.toggle)
@@ -1451,14 +1454,21 @@ class Main(QMainWindow):
         self.dev_lbl.setStyleSheet("color:%s; font-family:'%s'; font-size:11px;" % (T.MUTED, T.MONO))
         self.last_saved = ""
         self.saved_btn = T.folder_button(lambda: self.last_saved, "")
-        self.saved_btn.setToolTip("Відкрити теку з останнім збереженим файлом")
+        self.saved_btn.setToolTip(tr("Відкрити теку з останнім збереженим файлом"))
         self.saved_btn.setEnabled(False)
+        self.lang_box = QComboBox()
+        for code, name in i18n.LANGS:
+            self.lang_box.addItem(name, code)
+        self.lang_box.setCurrentIndex([c for c, _n in i18n.LANGS].index(i18n.LANG))
+        self.lang_box.setToolTip("Мова інтерфейсу / Interface language (після перезапуску / after restart)")
+        self.lang_box.currentIndexChanged.connect(self.on_lang)
         for x in (self.ports, refresh, self.connect_btn):
             fl.addWidget(x)
         fl.addSpacing(6)
         fl.addWidget(self.status_line, 1)
         fl.addWidget(self.saved_btn)
         fl.addWidget(self.dev_lbl)
+        fl.addWidget(self.lang_box)
         v.addWidget(foot)
         self.status_hold_until = 0.0
         self.settings = QSettings("OpenScope", "OpenScope-USB-PC")   # стара назва: щоб налаштування вікна не загубилися
@@ -1475,6 +1485,13 @@ class Main(QMainWindow):
         self.key_filter = KeyFilter(self)
         QApplication.instance().installEventFilter(self.key_filter)
 
+    def on_lang(self, idx):
+        code = self.lang_box.itemData(idx)
+        i18n.save_choice(code)
+        QMessageBox.information(self, "2C23T Control",
+                                "Мову інтерфейсу буде змінено після перезапуску програми." if code == "uk" else
+                                "The interface language will change after the program is restarted.")
+
     def statusBar(self):                    # старі виклики showMessage() ідуть у новий рядок стану
         return self.status_line
 
@@ -1488,53 +1505,53 @@ class Main(QMainWindow):
         # toolbar
         tb = QHBoxLayout()
         tb.setSpacing(6)
-        self.run_btn = QPushButton("Старт / Стоп")
+        self.run_btn = QPushButton(tr("Старт / Стоп"))
         self.run_btn.setObjectName("Run")
-        self.run_btn.setToolTip("Те саме, що кнопка OK на приладі")
+        self.run_btn.setToolTip(tr("Те саме, що кнопка OK на приладі"))
         self.run_btn.clicked.connect(lambda: self.press("OK"))
         auto = QPushButton("AUTO")
-        auto.setToolTip("Автоналаштування приладу (кнопка AUTO)")
+        auto.setToolTip(tr("Автоналаштування приладу (кнопка AUTO)"))
         auto.clicked.connect(lambda: self.press("AUTO"))
-        self.read_btn = QPushButton("Зчитати з приладу")
+        self.read_btn = QPushButton(tr("Зчитати з приладу"))
         self.read_btn.clicked.connect(self.read_cfg)
-        self.show_all = QPushButton("Весь буфер (2048)")
+        self.show_all = QPushButton(tr("Весь буфер (2048)"))
         self.show_all.setCheckable(True)
-        self.show_all.setToolTip("Показати всі 2048 точок захоплення, а не лише вікно екрана приладу (u10+)")
+        self.show_all.setToolTip(tr("Показати всі 2048 точок захоплення, а не лише вікно екрана приладу (u10+)"))
         self.show_all.toggled.connect(self.on_show_all)
         self.buf_lbl = QLabel()
         self.buf_lbl.setStyleSheet("color:%s; font-family:'%s'; font-size:11px;" % (T.MUTED, T.MONO))
         self.cursor_box = QComboBox()
-        for text in ("Курсори: вимк", "Курсори: час", "Курсори: напруга CH1", "Курсори: напруга CH2",
-                     "Курсори: напруга M"):
+        for text in (tr("Курсори: вимк"), tr("Курсори: час"), tr("Курсори: напруга CH1"), tr("Курсори: напруга CH2"),
+                     tr("Курсори: напруга M")):
             self.cursor_box.addItem(text)
-        self.cursor_box.setToolTip("Курсори на осцилограмі. Клацни або тягни мишею - найближчий курсор "
+        self.cursor_box.setToolTip(tr("Курсори на осцилограмі. Клацни або тягни мишею - найближчий курсор "
                                    "перейде під мишу. Час відлічується від тригера.\n"
                                    "«Напруга M» - по шкалі траси математики. У режимі XY курсори часу\n"
-                                   "міряють CH1 (вісь X), курсори напруги - CH2 (вісь Y).")
+                                   "міряють CH1 (вісь X), курсори напруги - CH2 (вісь Y)."))
         self.cursor_box.currentIndexChanged.connect(self.on_cursor_mode)
-        self.fft_btn = QPushButton("Спектр (FFT)")
+        self.fft_btn = QPushButton(tr("Спектр (FFT)"))
         self.fft_btn.setCheckable(True)
-        self.fft_btn.setToolTip("Спектр обох каналів з усього буфера захоплення (2048 точок)")
+        self.fft_btn.setToolTip(tr("Спектр обох каналів з усього буфера захоплення (2048 точок)"))
         self.fft_btn.toggled.connect(self.on_fft_toggled)
-        self.dec_btn = QPushButton("Декодер")
+        self.dec_btn = QPushButton(tr("Декодер"))
         self.dec_btn.setCheckable(True)
-        self.dec_btn.setToolTip("Розібрати UART, I2C, SPI, 1-Wire або ШІМ / серво з осцилограми (увесь буфер, 2048 точок)")
+        self.dec_btn.setToolTip(tr("Розібрати UART, I2C, SPI, 1-Wire або ШІМ / серво з осцилограми (увесь буфер, 2048 точок)"))
         self.dec_btn.toggled.connect(self.on_dec_toggled)
-        self.more_btn = QPushButton("Вимірювання+")
+        self.more_btn = QPushButton(tr("Вимірювання+"))
         self.more_btn.setCheckable(True)
-        self.more_btn.setToolTip("Період, шпаруватість, фронти 10-90 %, викид, RMS змінної складової -\n"
-                                 "з усього буфера захоплення (пораховано програмою)")
+        self.more_btn.setToolTip(tr("Період, шпаруватість, фронти 10-90 %, викид, RMS змінної складової -\n"
+                                 "з усього буфера захоплення (пораховано програмою)"))
         self.more_btn.toggled.connect(self.on_more_toggled)
         self.math_box = QComboBox()
         for text in self.MATH_MODES:
             self.math_box.addItem(text)
-        self.math_box.setToolTip("Математика каналів (третя траса M зі своєю шкалою) або режим XY")
+        self.math_box.setToolTip(tr("Математика каналів (третя траса M зі своєю шкалою) або режим XY"))
         self.math_box.currentIndexChanged.connect(self.on_math_mode)
         self.ref_btn = QToolButton()
-        self.ref_btn.setText("Опорні")
+        self.ref_btn.setText(tr("Опорні"))
         self.ref_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.ref_btn.setToolTip("Опорні осцилограми R1 і R2: запам'ятати кадр і накласти на живий сигнал\n"
-                                "для порівняння «до / після». Зберігаються між запусками програми.")
+        self.ref_btn.setToolTip(tr("Опорні осцилограми R1 і R2: запам'ятати кадр і накласти на живий сигнал\n"
+                                "для порівняння «до / після». Зберігаються між запусками програми."))
         self.ref_btn.setMenu(self.build_ref_menu())
         for w in (self.run_btn, auto, self.read_btn, self.show_all, self.cursor_box, self.fft_btn, self.dec_btn,
                   self.more_btn, self.math_box, self.ref_btn):
@@ -1549,13 +1566,13 @@ class Main(QMainWindow):
         ur = QHBoxLayout(self.up_row)
         ur.setContentsMargins(0, 0, 0, 0)
         ur.setSpacing(4)
-        ur.addWidget(T.muted("Прошивка upstream:"))
-        for text, fn in (("Розгортка −", lambda: self.up_job(lambda d: d.scope_timebase(-1))),
-                         ("Розгортка +", lambda: self.up_job(lambda d: d.scope_timebase(1))),
-                         ("CH1 В/под −", lambda: self.up_job(lambda d: d.scope_vdiv(0, -1))),
-                         ("CH1 В/под +", lambda: self.up_job(lambda d: d.scope_vdiv(0, 1))),
-                         ("CH2 В/под −", lambda: self.up_job(lambda d: d.scope_vdiv(1, -1))),
-                         ("CH2 В/под +", lambda: self.up_job(lambda d: d.scope_vdiv(1, 1)))):
+        ur.addWidget(T.muted(tr("Прошивка upstream:")))
+        for text, fn in ((tr("Розгортка −"), lambda: self.up_job(lambda d: d.scope_timebase(-1))),
+                         (tr("Розгортка +"), lambda: self.up_job(lambda d: d.scope_timebase(1))),
+                         (tr("CH1 В/под −"), lambda: self.up_job(lambda d: d.scope_vdiv(0, -1))),
+                         (tr("CH1 В/под +"), lambda: self.up_job(lambda d: d.scope_vdiv(0, 1))),
+                         (tr("CH2 В/под −"), lambda: self.up_job(lambda d: d.scope_vdiv(1, -1))),
+                         (tr("CH2 В/под +"), lambda: self.up_job(lambda d: d.scope_vdiv(1, 1)))):
             b = QPushButton(text)
             b.clicked.connect(fn)
             ur.addWidget(b)
@@ -1580,7 +1597,7 @@ class Main(QMainWindow):
         self.meas_heads = []
         self.meas_more = []
         for i in range(2):
-            f, fl = T.panel("Канал %d" % (i + 1), T.CH[i])
+            f, fl = T.panel(tr("Канал %d") % (i + 1), T.CH[i])
             fl.setContentsMargins(8, 6, 8, 8)
             head = QLabel("")
             head.setObjectName("Muted")
@@ -1590,8 +1607,8 @@ class Main(QMainWindow):
             grid = QHBoxLayout()
             grid.setSpacing(4)
             tiles = {}
-            for key, name in (("vpp", "Розмах (Vpp)"), ("freq", "Частота"), ("mean", "Середнє"),
-                              ("min", "Мін"), ("max", "Макс")):
+            for key, name in (("vpp", tr("Розмах (Vpp)")), ("freq", tr("Частота")), ("mean", tr("Середнє")),
+                              ("min", tr("Мін")), ("max", tr("Макс"))):
                 t = T.Tile(name, T.CH[i], big=18)
                 tiles[key] = t
                 grid.addWidget(t)
@@ -1629,7 +1646,7 @@ class Main(QMainWindow):
         self.side_tabs = QTabWidget()
         self.side_tabs.setObjectName("SubTabs")
         pages = []
-        for title in ("Тригер", "Канали", "Рецепт"):
+        for title in (tr("Тригер"), tr("Канали"), tr("Рецепт")):
             pw = QWidget()
             pl = QVBoxLayout(pw)
             pl.setContentsMargins(0, 6, 0, 0)
@@ -1675,13 +1692,13 @@ class Main(QMainWindow):
             name = "R%d" % (r + 1)
             if r:
                 m.addSeparator()
-            m.addAction("Запам'ятати поточний кадр як %s" % name, lambda r=r: self.ref_capture(r))
-            m.addAction("Відкрити CSV як %s…" % name, lambda r=r: self.ref_open(r))
-            act = QAction("Показувати %s" % name, m)
+            m.addAction(tr("Запам'ятати поточний кадр як %s") % name, lambda r=r: self.ref_capture(r))
+            m.addAction(tr("Відкрити CSV як %s…") % name, lambda r=r: self.ref_open(r))
+            act = QAction(tr("Показувати %s") % name, m)
             act.setCheckable(True)
             act.toggled.connect(lambda on, r=r: self.ref_toggle(r, on))
             m.addAction(act)
-            m.addAction("Прибрати %s" % name, lambda r=r: self.ref_clear(r))
+            m.addAction(tr("Прибрати %s") % name, lambda r=r: self.ref_clear(r))
             self.ref_show.append(act)
         return m
 
@@ -1698,27 +1715,27 @@ class Main(QMainWindow):
                 os.makedirs(self.REF_DIR, exist_ok=True)
                 link.save_csv(self.ref_path(r), data, notes=["reference R%d: %s" % (r + 1, label)])
             except OSError as e:
-                self.notify("Опорну R%d не збережено на диск: %s" % (r + 1, e))
+                self.notify(tr("Опорну R%d не збережено на диск: %s") % (r + 1, e))
         self.update_ref_btn()
         self.scope_view.update()
 
     def ref_capture(self, r):
         d = self.scope_view.data
         if not d or not d.get("valid"):
-            QMessageBox.information(self, "Опорна осцилограма", "Немає кадру осцилографа (потрібен режим Y-T).")
+            QMessageBox.information(self, tr("Опорна осцилограма"), tr("Немає кадру осцилографа (потрібен режим Y-T)."))
             return
         self.ref_set(r, d, time.strftime("%H:%M:%S"))
-        self.notify("Кадр запам'ятовано як R%d" % (r + 1))
+        self.notify(tr("Кадр запам'ятовано як R%d") % (r + 1))
 
     def ref_open(self, r):
         folder = self.settings.value("last_dir", os.path.expanduser("~"))
-        path, _ = QFileDialog.getOpenFileName(self, "Відкрити CSV як R%d" % (r + 1), folder, "CSV (*.csv)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("Відкрити CSV як R%d") % (r + 1), folder, "CSV (*.csv)")
         if not path:
             return
         try:
             data = link.load_csv(path)
         except (OSError, ValueError) as e:
-            QMessageBox.warning(self, "Опорна осцилограма", "Не вдалося прочитати %s:\n%s" % (path, e))
+            QMessageBox.warning(self, tr("Опорна осцилограма"), tr("Не вдалося прочитати %s:\n%s") % (path, e))
             return
         self.ref_set(r, data, os.path.basename(path))
 
@@ -1757,7 +1774,7 @@ class Main(QMainWindow):
 
     def update_ref_btn(self):
         on = [("R%d" % (r + 1)) for r, ref in enumerate(self.scope_view.refs) if ref and ref["show"]]
-        self.ref_btn.setText("Опорні: " + " ".join(on) if on else "Опорні")
+        self.ref_btn.setText(tr("Опорні: ") + " ".join(on) if on else tr("Опорні"))
 
     def build_fft_box(self):
         """Спектр під осцилограмою: вікно, усереднення, шкала частоти; прихований, поки не ввімкнуто."""
@@ -1769,18 +1786,18 @@ class Main(QMainWindow):
         row.setSpacing(6)
         self.fft_window = QComboBox()
         for k, name in enumerate(SM.WINDOWS):
-            self.fft_window.addItem("Вікно: " + name, name)
-            self.fft_window.setItemData(k, SM.WINDOW_HINTS[name], Qt.ItemDataRole.ToolTipRole)
-        self.fft_window.setToolTip("Вікно перед FFT. Ганна - загальне, Блекмана-Гарріса - слабкі гармоніки, "
-                                   "Flat-top - точна амплітуда піків")
+            self.fft_window.addItem(tr("Вікно: ") + tr(name), name)
+            self.fft_window.setItemData(k, tr(SM.WINDOW_HINTS[name]), Qt.ItemDataRole.ToolTipRole)
+        self.fft_window.setToolTip(tr("Вікно перед FFT. Ганна - загальне, Блекмана-Гарріса - слабкі гармоніки, "
+                                   "Flat-top - точна амплітуда піків"))
         self.fft_mode = QComboBox()
-        self.fft_mode.addItems(SM.MODES)
-        self.fft_mode.setToolTip("Усереднення зменшує шум (за потужністю, останні N кадрів); "
-                                 "утримання максимуму ловить короткі сплески")
+        self.fft_mode.addItems([tr(m) for m in SM.MODES])
+        self.fft_mode.setToolTip(tr("Усереднення зменшує шум (за потужністю, останні N кадрів); "
+                                 "утримання максимуму ловить короткі сплески"))
         self.fft_scale = QComboBox()
-        self.fft_scale.addItems(["Частота: лінійна", "Частота: логарифмічна"])
-        reset = QPushButton("Скинути")
-        reset.setToolTip("Почати усереднення / утримання максимуму заново")
+        self.fft_scale.addItems([tr("Частота: лінійна"), tr("Частота: логарифмічна")])
+        reset = QPushButton(tr("Скинути"))
+        reset.setToolTip(tr("Почати усереднення / утримання максимуму заново"))
         self.spectrum_view = SpectrumView()
         reset.clicked.connect(self.spectrum_view.reset)
         self.fft_window.currentIndexChanged.connect(self.on_fft_options)
@@ -1794,7 +1811,7 @@ class Main(QMainWindow):
         self.fft_box.setVisible(False)
         return self.fft_box
 
-    DEC_PROTOCOLS = ["UART", "I2C", "SPI", "1-Wire", "ШІМ / серво"]
+    DEC_PROTOCOLS = ["UART", "I2C", "SPI", "1-Wire", tr("ШІМ / серво")]
     UART_FORMATS = [("8N1", 8, "N", 1), ("8E1", 8, "E", 1), ("8O1", 8, "O", 1), ("8N2", 8, "N", 2),
                     ("7E1", 7, "E", 1)]
 
@@ -1821,43 +1838,43 @@ class Main(QMainWindow):
             self.dec_opts.addWidget(w)
 
         self.dec_uart_ch = QComboBox()
-        self.dec_uart_ch.addItems(["Лінія: CH1", "Лінія: CH2"])
+        self.dec_uart_ch.addItems([tr("Лінія: CH1"), tr("Лінія: CH2")])
         self.dec_baud = QComboBox()
         self.dec_baud.setEditable(True)
-        self.dec_baud.addItems(["Авто"] + [str(b) for b in BD.STANDARD_BAUDS])
-        self.dec_baud.setToolTip("Швидкість, бод. «Авто» - за найкоротшими імпульсами; можна вписати свою")
+        self.dec_baud.addItems([tr("Авто")] + [str(b) for b in BD.STANDARD_BAUDS])
+        self.dec_baud.setToolTip(tr("Швидкість, бод. «Авто» - за найкоротшими імпульсами; можна вписати свою"))
         self.dec_fmt = QComboBox()
         self.dec_fmt.addItems([f[0] for f in self.UART_FORMATS])
-        self.dec_fmt.setToolTip("Біти даних, парність (N - немає, E - парна, O - непарна), стоп-біти")
-        self.dec_inv = QCheckBox("Інверсія")
-        self.dec_inv.setToolTip("Рівень спокою низький (RS-232 після перетворювача без інверсії тощо)")
+        self.dec_fmt.setToolTip(tr("Біти даних, парність (N - немає, E - парна, O - непарна), стоп-біти"))
+        self.dec_inv = QCheckBox(tr("Інверсія"))
+        self.dec_inv.setToolTip(tr("Рівень спокою низький (RS-232 після перетворювача без інверсії тощо)"))
         page(self.dec_uart_ch, self.dec_baud, self.dec_fmt, self.dec_inv)
         self.dec_i2c_map = QComboBox()
         self.dec_i2c_map.addItems(["SCL = CH1, SDA = CH2", "SCL = CH2, SDA = CH1"])
         page(self.dec_i2c_map)
         self.dec_spi_map = QComboBox()
-        self.dec_spi_map.addItems(["Такт = CH1, дані = CH2", "Такт = CH2, дані = CH1"])
+        self.dec_spi_map.addItems([tr("Такт = CH1, дані = CH2"), tr("Такт = CH2, дані = CH1")])
         self.dec_spi_edge = QComboBox()
-        self.dec_spi_edge.addItems(["Біт на зростанні", "Біт на спаді"])
-        self.dec_spi_edge.setToolTip("Режими SPI 0 і 3 - на зростанні, 1 і 2 - на спаді")
+        self.dec_spi_edge.addItems([tr("Біт на зростанні"), tr("Біт на спаді")])
+        self.dec_spi_edge.setToolTip(tr("Режими SPI 0 і 3 - на зростанні, 1 і 2 - на спаді"))
         self.dec_spi_order = QComboBox()
-        self.dec_spi_order.addItems(["Старший біт першим", "Молодший біт першим"])
+        self.dec_spi_order.addItems([tr("Старший біт першим"), tr("Молодший біт першим")])
         page(self.dec_spi_map, self.dec_spi_edge, self.dec_spi_order)
         self.dec_ow_ch = QComboBox()
-        self.dec_ow_ch.addItems(["Лінія: CH1", "Лінія: CH2"])
-        self.dec_ow_ch.setToolTip("1-Wire звичайної швидкості (DS18B20 тощо). Розгортка ≤ 100 мкс/под,\n"
-                                  "щоб на найкоротший імпульс (~6 мкс) припадало кілька точок")
-        page(self.dec_ow_ch, T.muted("скидання, присутність, байти; CRC ROM і scratchpad"))
+        self.dec_ow_ch.addItems([tr("Лінія: CH1"), tr("Лінія: CH2")])
+        self.dec_ow_ch.setToolTip(tr("1-Wire звичайної швидкості (DS18B20 тощо). Розгортка ≤ 100 мкс/под,\n"
+                                  "щоб на найкоротший імпульс (~6 мкс) припадало кілька точок"))
+        page(self.dec_ow_ch, T.muted(tr("скидання, присутність, байти; CRC ROM і scratchpad")))
         self.dec_pwm_ch = QComboBox()
-        self.dec_pwm_ch.addItems(["Сигнал: CH1", "Сигнал: CH2"])
-        page(self.dec_pwm_ch, T.muted("частота, шпаруватість, ширина імпульсу; серво - кут"))
+        self.dec_pwm_ch.addItems([tr("Сигнал: CH1"), tr("Сигнал: CH2")])
+        page(self.dec_pwm_ch, T.muted(tr("частота, шпаруватість, ширина імпульсу; серво - кут")))
         self.dec_thr = QDoubleSpinBox()
         self.dec_thr.setRange(0.0, 50.0)
         self.dec_thr.setSingleStep(0.1)
         self.dec_thr.setDecimals(2)
-        self.dec_thr.setSuffix(" В")
-        self.dec_thr.setSpecialValueText("Поріг: авто")
-        self.dec_thr.setToolTip("Поріг логічного рівня. «Авто» - посередині між мінімумом і максимумом сигналу")
+        self.dec_thr.setSuffix(tr(" В"))
+        self.dec_thr.setSpecialValueText(tr("Поріг: авто"))
+        self.dec_thr.setToolTip(tr("Поріг логічного рівня. «Авто» - посередині між мінімумом і максимумом сигналу"))
         row.addWidget(self.dec_proto)
         row.addWidget(self.dec_opts, 1)
         row.addWidget(self.dec_thr)
@@ -1909,7 +1926,7 @@ class Main(QMainWindow):
             return
         anns, rows, summary, color = [], [], "", T.TEXT
         if not d or not d.get("valid"):
-            summary, color = "Немає кадру осцилографа (потрібен режим Y-T).", T.MUTED
+            summary, color = tr("Немає кадру осцилографа (потрібен режим Y-T)."), T.MUTED
         else:
             summary, color, anns, rows = self.decode_frame(d)
         sv.annotations = anns
@@ -1928,17 +1945,17 @@ class Main(QMainWindow):
         def level(i):
             ch = d["channels"][i]
             if not ch["enabled"] or not ch["volts"]:
-                return None, "CH%d вимкнено" % (i + 1)
+                return None, tr("CH%d вимкнено") % (i + 1)
             bits, t = BD.digitize(ch["volts"], thr)
             if bits is None:
-                return None, "CH%d: немає перепадів (розмах замалий)" % (i + 1)
+                return None, tr("CH%d: немає перепадів (розмах замалий)") % (i + 1)
             if len(set(bits)) < 2:
-                return None, "CH%d: рівень не перетинає поріг %s" % (i + 1, volts_text(t, 3))
+                return None, tr("CH%d: рівень не перетинає поріг %s") % (i + 1, volts_text(t, 3))
             return bits, None
 
         def t_txt(pos):
             t = (pos - (trig if trig is not None else 0)) * per * 1e-9
-            num, unit = T.si(t, "с", 4)
+            num, unit = T.si(t, tr("с"), 4)
             return "%10s" % ("%s%s %s" % ("+" if t > 0 else "", num, unit))
 
         proto = self.DEC_PROTOCOLS[self.dec_proto.currentIndex()]
@@ -1955,10 +1972,10 @@ class Main(QMainWindow):
             auto = not txt.isdigit()
             baud = BD.estimate_baud(bits, per) if auto else int(txt)
             if not baud:
-                return "UART: не вдалося визначити швидкість - замало перепадів. Вкажіть швидкість.", T.WARN, [], []
+                return tr("UART: не вдалося визначити швидкість - замало перепадів. Вкажіть швидкість."), T.WARN, [], []
             name, nbits, parity, stop = self.UART_FORMATS[self.dec_fmt.currentIndex()]
             r = BD.decode_uart(bits, per, baud, nbits, parity, stop)
-            head = "UART %d бод%s, %s, CH%d" % (baud, " (авто)" if auto else "", name, ch + 1)
+            head = tr("UART %d бод%s, %s, CH%d") % (baud, tr(" (авто)") if auto else "", name, ch + 1)
             if r["error"]:
                 return "%s: %s" % (head, r["error"]), T.WARN, [], []
             text, errors = "", 0
@@ -1971,14 +1988,14 @@ class Main(QMainWindow):
                              "color": T.BAD if f["error"] else T.GOOD})
                 rows.append("%s  0x%02X  %3d  %s%s" % (t_txt(f["start"]), f["value"], f["value"],
                                                        ("'%s'" % c) if c else "   ",
-                                                       ("   помилка: " + f["error"]) if f["error"] else ""))
-            summary = "%s · %.1f точки на біт · байтів %d, з помилками %d" % (head, r["spb"], len(r["frames"]), errors)
+                                                       (tr("   помилка: ") + f["error"]) if f["error"] else ""))
+            summary = tr("%s · %.1f точки на біт · байтів %d, з помилками %d") % (head, r["spb"], len(r["frames"]), errors)
             if text:
-                summary += " · текст: " + text
+                summary += tr(" · текст: ") + text
             return summary, (T.WARN if errors or r["spb"] < 5 else T.GOOD), anns, rows
         if proto == "1-Wire":
             return self.decode_onewire(level, t_txt, per)
-        if proto == "ШІМ / серво":
+        if proto == tr("ШІМ / серво"):
             return self.decode_pwm(level, t_txt, per)
         swap = (self.dec_i2c_map if proto == "I2C" else self.dec_spi_map).currentIndex() == 1
         a, err_a = level(1 if swap else 0)
@@ -2001,17 +2018,17 @@ class Main(QMainWindow):
                     rw = "R" if e["read"] else "W"
                     anns.append({"start": e["start"], "end": e["end"], "text": "@%02X %s %s" % (e["addr"], rw, ack[0]),
                                  "short": "@%02X" % e["addr"], "color": T.ACCENT})
-                    rows.append("%s  адреса 0x%02X %s  %s" % (t_txt(e["start"]), e["addr"],
-                                                             "читання" if e["read"] else "запис", ack))
+                    rows.append(tr("%s  адреса 0x%02X %s  %s") % (t_txt(e["start"]), e["addr"],
+                                                             tr("читання") if e["read"] else tr("запис"), ack))
                 else:
                     nbytes += 1
                     anns.append({"start": e["start"], "end": e["end"], "text": "%02X %s" % (e["value"], ack[0]),
                                  "short": "%02X" % e["value"], "color": T.GOOD if e["ack"] else T.WARN})
                     rows.append("%s  0x%02X  %3d  %s" % (t_txt(e["start"]), e["value"], e["value"], ack))
             if not ev:
-                return "I2C: START не знайдено в буфері (передача почалась раніше або лінії переплутано)", \
+                return tr("I2C: START не знайдено в буфері (передача почалась раніше або лінії переплутано)"), \
                     T.WARN, [], []
-            return "I2C · подій %d · байтів даних %d · NACK %d" % (len(ev), nbytes, nack), T.GOOD, anns, rows
+            return tr("I2C · подій %d · байтів даних %d · NACK %d") % (len(ev), nbytes, nack), T.GOOD, anns, rows
         rising = self.dec_spi_edge.currentIndex() == 0
         msb = self.dec_spi_order.currentIndex() == 0
         r = BD.decode_spi(a, b, rising=rising, msb_first=msb)
@@ -2020,9 +2037,9 @@ class Main(QMainWindow):
                          "color": T.GOOD})
             c = BD.ascii_char(w["value"])
             rows.append("%s  0x%02X  %3d  %s" % (t_txt(w["start"]), w["value"], w["value"], ("'%s'" % c) if c else ""))
-        summary = "SPI · слів %d" % len(r["words"])
+        summary = tr("SPI · слів %d") % len(r["words"])
         if r["dropped"]:
-            summary += " · відкинуто неповних бітів %d (слово обрізане краєм буфера або паузою)" % r["dropped"]
+            summary += tr(" · відкинуто неповних бітів %d (слово обрізане краєм буфера або паузою)") % r["dropped"]
         return summary, (T.GOOD if r["words"] else T.WARN), anns, rows
 
     def decode_onewire(self, level, t_txt, per):
@@ -2043,16 +2060,16 @@ class Main(QMainWindow):
             else:
                 reset = e["kind"] == "reset"
                 anns.append({"start": e["start"], "end": e["end"], "short": "R" if reset else "P",
-                             "text": "СКИДАННЯ" if reset else "ПРИСУТН.", "color": T.ACCENT if reset else T.MODE["gen"]})
-                rows.append("%s  %s" % (t_txt(e["start"]), "СКИДАННЯ" if reset else "присутність пристрою"))
+                             "text": tr("СКИДАННЯ") if reset else tr("ПРИСУТН."), "color": T.ACCENT if reset else T.MODE["gen"]})
+                rows.append("%s  %s" % (t_txt(e["start"]), tr("СКИДАННЯ") if reset else tr("присутність пристрою")))
         rows += r["crc"]
         nbytes = sum(1 for e in r["events"] if e["kind"] == "byte")
-        summary = "1-Wire, CH%d · скидань %d · байтів %d" % (ch + 1, len(r["transactions"]), nbytes)
+        summary = tr("1-Wire, CH%d · скидань %d · байтів %d") % (ch + 1, len(r["transactions"]), nbytes)
         if r["dropped"]:
-            summary += " · неповних бітів %d" % r["dropped"]
+            summary += tr(" · неповних бітів %d") % r["dropped"]
         if r["crc"]:
             summary += " · " + "; ".join(r["crc"])
-        bad = r["dropped"] or any("ПОМИЛКА" in c for c in r["crc"])
+        bad = r["dropped"] or any(tr("ПОМИЛКА") in c for c in r["crc"])
         return summary, (T.WARN if bad else T.GOOD), anns, rows
 
     def decode_pwm(self, level, t_txt, per):
@@ -2062,21 +2079,21 @@ class Main(QMainWindow):
             return err, T.WARN, [], []
         r = BD.decode_pwm(bits, per)
         if r["error"]:
-            return "ШІМ: " + r["error"], T.WARN, [], []
+            return tr("ШІМ: ") + r["error"], T.WARN, [], []
         si = lambda v, u: " ".join(T.si(v, u, 4))           # noqa: E731
         anns, rows = [], []
         for pz in r["pulses"]:
-            w = si(pz["high_s"], "с")
+            w = si(pz["high_s"], tr("с"))
             anns.append({"start": pz["start"], "end": pz["start"] + pz["high_s"] / (per * 1e-9), "short": w,
                          "text": "%s · %.1f %%" % (w, 100 * pz["high_s"] / pz["period_s"]), "color": T.GOOD})
-            rows.append("%s  імпульс %s   період %s   %.2f %%" % (t_txt(pz["start"]), w, si(pz["period_s"], "с"),
+            rows.append(tr("%s  імпульс %s   період %s   %.2f %%") % (t_txt(pz["start"]), w, si(pz["period_s"], tr("с")),
                                                                100 * pz["high_s"] / pz["period_s"]))
         f, dt, hi = r["freq"], r["duty"], r["high"]
-        summary = ("ШІМ, CH%d · періодів %d · частота %s (%s ... %s) · шпаруватість %.2f %% (%.2f ... %.2f) · "
-                   "імпульс %s" % (ch + 1, len(r["pulses"]), si(f[0], "Гц"), si(f[1], "Гц"), si(f[2], "Гц"),
-                                   dt[0], dt[1], dt[2], si(hi[0], "с")))
+        summary = (tr("ШІМ, CH%d · періодів %d · частота %s (%s ... %s) · шпаруватість %.2f %% (%.2f ... %.2f) · "
+                   "імпульс %s") % (ch + 1, len(r["pulses"]), si(f[0], tr("Гц")), si(f[1], tr("Гц")), si(f[2], tr("Гц")),
+                                   dt[0], dt[1], dt[2], si(hi[0], tr("с"))))
         if r["servo"]:
-            summary += " · серво: ≈ %.0f° (1,0 мс = 0°, 2,0 мс = 180°; межі залежать від серво)" % r["servo"]["angle"]
+            summary += tr(" · серво: ≈ %.0f° (1,0 мс = 0°, 2,0 мс = 180°; межі залежать від серво)") % r["servo"]["angle"]
         return summary, T.GOOD, anns, rows
 
     def on_cursor_mode(self, idx):
@@ -2095,8 +2112,9 @@ class Main(QMainWindow):
         name = self.fft_window.currentData()
         if name != sv.window_name:
             sv.set_window(name)
-        if self.fft_mode.currentText() != sv.acc[0].mode:
-            sv.set_mode(self.fft_mode.currentText())
+        mode = SM.MODES[max(0, self.fft_mode.currentIndex())]
+        if mode != sv.acc[0].mode:
+            sv.set_mode(mode)
         sv.log_f = self.fft_scale.currentIndex() == 1
         sv.update()
         for key, w in (("window", self.fft_window), ("mode", self.fft_mode), ("scale", self.fft_scale)):
@@ -2117,7 +2135,7 @@ class Main(QMainWindow):
         self.cursor_box.setCurrentIndex(num("scope/cursors", self.cursor_box.count()))
         self.fft_btn.setChecked(str(self.settings.value("scope/fft", "false")).lower() == "true")
         saved = {key: num("scope/dec_" + key, w.count()) for key, w in self.dec_widgets().items()}
-        baud = str(self.settings.value("scope/dec_baud", "Авто"))
+        baud = str(self.settings.value("scope/dec_baud", tr("Авто")))
         inv = str(self.settings.value("scope/dec_inv", "false")).lower() == "true"
         try:
             thr = float(self.settings.value("scope/dec_thr", 0.0))
@@ -2125,7 +2143,7 @@ class Main(QMainWindow):
             thr = 0.0
         for key, w in self.dec_widgets().items():
             w.setCurrentIndex(saved[key])
-        self.dec_baud.setCurrentText(baud if baud == "Авто" or baud.isdigit() else "Авто")
+        self.dec_baud.setCurrentText(baud if baud == tr("Авто") or baud.isdigit() else tr("Авто"))
         self.dec_inv.setChecked(inv)
         self.dec_thr.setValue(thr)
         self.on_dec_options()
@@ -2146,9 +2164,9 @@ class Main(QMainWindow):
         self.math_box.setCurrentIndex(num("scope/math", self.math_box.count()))
         self.ref_restore()
 
-    MORE_MEAS = (("period", "Період"), ("duty", "Шпаруватість"), ("rise", "Наростання"), ("fall", "Спад"),
-                 ("over", "Викид"), ("acrms", "RMS ~"))
-    MATH_MODES = ("Математика: вимк", "M = CH1 + CH2", "M = CH1 − CH2", "M = CH1 × CH2", "XY: CH1 → X, CH2 → Y")
+    MORE_MEAS = (("period", tr("Період")), ("duty", tr("Шпаруватість")), ("rise", tr("Наростання")), ("fall", tr("Спад")),
+                 ("over", tr("Викид")), ("acrms", "RMS ~"))
+    MATH_MODES = (tr("Математика: вимк"), "M = CH1 + CH2", "M = CH1 − CH2", "M = CH1 × CH2", "XY: CH1 → X, CH2 → Y")
 
     def on_more_toggled(self, on):
         for w, _t in self.meas_more:
@@ -2172,51 +2190,51 @@ class Main(QMainWindow):
                 num, u = T.si(value, unit, 3)
                 t[key].set(("< " if lim else "") + num, u)
 
-        put("period", p and p["period_ns"] and p["period_ns"] * 1e-9, "с")
+        put("period", p and p["period_ns"] and p["period_ns"] * 1e-9, tr("с"))
         if p and p["duty"] is not None:
             t["duty"].set("%.1f" % p["duty"], "%")
         else:
             t["duty"].set("---")
-        put("rise", p and p["rise_ns"] and p["rise_ns"] * 1e-9, "с", bool(p and p["rise_lim"]))
-        put("fall", p and p["fall_ns"] and p["fall_ns"] * 1e-9, "с", bool(p and p["fall_lim"]))
+        put("rise", p and p["rise_ns"] and p["rise_ns"] * 1e-9, tr("с"), bool(p and p["rise_lim"]))
+        put("fall", p and p["fall_ns"] and p["fall_ns"] * 1e-9, tr("с"), bool(p and p["fall_lim"]))
         if p and p["overshoot"] is not None:
             t["over"].set("%.1f" % p["overshoot"], "%")
         else:
             t["over"].set("---")
-        put("acrms", p and p["ac_rms"], "В")
+        put("acrms", p and p["ac_rms"], tr("В"))
         tip = ""
         if p and p["width_pos_ns"] is not None:
-            tip = "Ширина +: %s   Ширина −: %s" % (" ".join(T.si(p["width_pos_ns"] * 1e-9, "с", 3)),
-                                                 " ".join(T.si(p["width_neg_ns"] * 1e-9, "с", 3)))
+            tip = tr("Ширина +: %s   Ширина −: %s") % (" ".join(T.si(p["width_pos_ns"] * 1e-9, tr("с"), 3)),
+                                                 " ".join(T.si(p["width_neg_ns"] * 1e-9, tr("с"), 3)))
         t["duty"].setToolTip(tip)
-        lim_tip = "«<» - фронт коротший за 2 відліки: швидший, ніж видно на цій розгортці"
+        lim_tip = tr("«<» - фронт коротший за 2 відліки: швидший, ніж видно на цій розгортці")
         t["rise"].setToolTip(lim_tip)
         t["fall"].setToolTip(lim_tip)
         if p and p["preshoot"] is not None:
-            t["over"].setToolTip("Викид угору від рівня «верх»; вниз від «низу»: %.1f %%" % p["preshoot"])
+            t["over"].setToolTip(tr("Викид угору від рівня «верх»; вниз від «низу»: %.1f %%") % p["preshoot"])
 
     def build_export_panel(self):
-        f, v = T.panel("Експорт захоплення", T.MODE["scope"])
+        f, v = T.panel(tr("Експорт захоплення"), T.MODE["scope"])
         csv_btn = QPushButton("CSV")
-        csv_btn.setToolTip("Зберегти точки обох каналів у CSV (Excel, LibreOffice, Python)")
+        csv_btn.setToolTip(tr("Зберегти точки обох каналів у CSV (Excel, LibreOffice, Python)"))
         csv_btn.clicked.connect(lambda: self.export_capture("csv"))
         png_btn = QPushButton("PNG")
-        png_btn.setToolTip("Зберегти картинку осцилограми")
+        png_btn.setToolTip(tr("Зберегти картинку осцилограми"))
         png_btn.clicked.connect(self.export_png)
         sr_btn = QPushButton("PulseView")
-        sr_btn.setToolTip("Зберегти сесію для PulseView / sigrok (декодери UART, I2C, SPI...)")
+        sr_btn.setToolTip(tr("Зберегти сесію для PulseView / sigrok (декодери UART, I2C, SPI...)"))
         sr_btn.clicked.connect(lambda: self.export_capture("sr"))
         folder = T.folder_button(lambda: self.settings.value("last_dir", os.path.expanduser("~")), "")
-        folder.setToolTip("Відкрити теку, куди зберігалось востаннє")
+        folder.setToolTip(tr("Відкрити теку, куди зберігалось востаннє"))
         v.addLayout(hbox(csv_btn, png_btn, sr_btn, folder))
-        f.setToolTip("Зберігаються всі 2048 точок буфера (прошивка u10+)")
+        f.setToolTip(tr("Зберігаються всі 2048 точок буфера (прошивка u10+)"))
         return f
 
     def build_recipe_panel(self):
-        pick = QPushButton("Обрати рецепт…")
+        pick = QPushButton(tr("Обрати рецепт…"))
         pick.clicked.connect(lambda: self.tabs.setCurrentWidget(self.recipes_tab))
-        f, v = T.panel("Рецепт виміру", T.MODE["recipes"], pick)
-        self.active_lbl = QLabel("Не вибрано - налаштування вручну.")
+        f, v = T.panel(tr("Рецепт виміру"), T.MODE["recipes"], pick)
+        self.active_lbl = QLabel(tr("Не вибрано - налаштування вручну."))
         self.active_lbl.setWordWrap(True)
         self.verdict_badge = T.Badge()
         self.verdict_badge.hide()
@@ -2231,23 +2249,23 @@ class Main(QMainWindow):
         return f
 
     def build_trigger_panel(self):
-        f, v = T.panel("Розгортка і тригер", T.MODE["scope"])
+        f, v = T.panel(tr("Розгортка і тригер"), T.MODE["scope"])
         g = QGridLayout()
         g.setHorizontalSpacing(10)
         g.setVerticalSpacing(3)
         self.w_tb = QComboBox()
-        self.w_tb.addItems(["%s/под" % tb_text(x) for x in link.TIMEBASES])
+        self.w_tb.addItems([tr("%s/под") % tb_text(x) for x in link.TIMEBASES])
         self.w_tb.setMaxVisibleItems(26)
-        self.w_tmode = T.Segmented(["АВТО", "НОРМ", "ОДН."])
-        self.w_tmode.setToolTip("Режим тригера: AUTO / NORMAL / SINGLE")
+        self.w_tmode = T.Segmented([tr("АВТО"), tr("НОРМ"), tr("ОДН.")])
+        self.w_tmode.setToolTip(tr("Режим тригера: AUTO / NORMAL / SINGLE"))
         self.w_tsrc = T.Segmented(["CH1", "CH2"], colors=T.CH)
-        self.w_tedge = T.Segmented(["↗ зрост.", "↘ спад"])
-        g.addWidget(T.field_label("Час/под:"), 0, 0)
-        g.addWidget(T.field_label("Режим тригера:"), 0, 1)
+        self.w_tedge = T.Segmented([tr("↗ зрост."), tr("↘ спад")])
+        g.addWidget(T.field_label(tr("Час/под:")), 0, 0)
+        g.addWidget(T.field_label(tr("Режим тригера:")), 0, 1)
         g.addWidget(self.w_tb, 1, 0)
         g.addWidget(self.w_tmode, 1, 1)
-        g.addWidget(T.field_label("Джерело:"), 2, 0)
-        g.addWidget(T.field_label("Фронт:"), 2, 1)
+        g.addWidget(T.field_label(tr("Джерело:")), 2, 0)
+        g.addWidget(T.field_label(tr("Фронт:")), 2, 1)
         g.addWidget(self.w_tsrc, 3, 0)
         g.addWidget(self.w_tedge, 3, 1)
         g.setColumnStretch(0, 1)
@@ -2261,9 +2279,9 @@ class Main(QMainWindow):
         self.w_hpos.setRange(-120, 120)
         self.w_hpos_val = QLabel()
         self.w_hpos_val.setObjectName("Value")
-        self.w_hpos.setToolTip("Горизонтальний зсув у точках екрана приладу")
-        for name, val, sl in (("Рівень тригера:", self.w_tlevel_val, self.w_tlevel),
-                              ("Зсув X:", self.w_hpos_val, self.w_hpos)):
+        self.w_hpos.setToolTip(tr("Горизонтальний зсув у точках екрана приладу"))
+        for name, val, sl in ((tr("Рівень тригера:"), self.w_tlevel_val, self.w_tlevel),
+                              (tr("Зсув X:"), self.w_hpos_val, self.w_hpos)):
             v.addLayout(hbox(T.field_label(name), None, val))
             v.addWidget(sl)
         return f
@@ -2277,14 +2295,14 @@ class Main(QMainWindow):
         h.setSpacing(6)
         self.ch_layout = h
         for i in range(2):
-            en = QPushButton("УВІМК")
+            en = QPushButton(tr("УВІМК"))
             en.setCheckable(True)
             en.setStyleSheet("QPushButton { padding:1px 6px; font-family:'%s'; font-size:10px; color:%s; }"
                              "QPushButton:checked { color:%s; border-color:%s; background:%s; font-weight:bold; }"
                              % (T.MONO, T.MUTED, T.CH[i], T.CH[i], T.CH_DIM[i]))
-            en.toggled.connect(lambda on, b=en: b.setText("УВІМК" if on else "ВИМК"))
+            en.toggled.connect(lambda on, b=en: b.setText(tr("УВІМК") if on else tr("ВИМК")))
             en.setChecked(True)
-            f, v = T.panel("Канал %d" % (i + 1), T.CH[i], en)
+            f, v = T.panel(tr("Канал %d") % (i + 1), T.CH[i], en)
             v.setSpacing(3)
             probe = T.Segmented(["1X", "10X"], color=T.CH[i])
             dc = T.Segmented(["DC", "AC"], color=T.CH[i])
@@ -2295,11 +2313,11 @@ class Main(QMainWindow):
             pv = QLabel()
             pv.setObjectName("Value")
             pv.setStyleSheet("color:%s;" % T.CH[i])
-            v.addLayout(hbox(T.field_label("Щуп:"), None, probe))
-            v.addLayout(hbox(T.field_label("Зв'язок:"), None, dc))
-            v.addWidget(T.field_label("Чутливість:"))
+            v.addLayout(hbox(T.field_label(tr("Щуп:")), None, probe))
+            v.addLayout(hbox(T.field_label(tr("Зв'язок:")), None, dc))
+            v.addWidget(T.field_label(tr("Чутливість:")))
             v.addWidget(vd)
-            v.addLayout(hbox(T.field_label("Положення Y:"), None, pv))
+            v.addLayout(hbox(T.field_label(tr("Положення Y:")), None, pv))
             v.addWidget(pos)
             self.ch_w.append((en, probe, vd, dc, pos))
             self.pos_vals.append(pv)
@@ -2333,14 +2351,14 @@ class Main(QMainWindow):
         for head, _state in self.meas_heads:
             head.setVisible(not compact)
         self.dec_list.setMaximumHeight(64 if compact else 110)   # у вузькому вікні осцилограмі - більше місця
-        self.read_btn.setText("Зчитати" if compact else "Зчитати з приладу")
-        self.show_all.setText("Весь буфер" if compact else "Весь буфер (2048)")
+        self.read_btn.setText(tr("Зчитати") if compact else tr("Зчитати з приладу"))
+        self.show_all.setText(tr("Весь буфер") if compact else tr("Весь буфер (2048)"))
         self.buf_lbl.setVisible(not compact)
         for w in (self.status_line.frame, self.status_line.errors):
             w.setVisible(not compact)
         self.dmm_reading_size(compact)
-        self.tabs.setTabText(1, "Рецепти" if compact else "Рецепти вимірювань")
-        self.tabs.setTabText(4, "Екран" if compact else "Екран і кнопки")
+        self.tabs.setTabText(1, tr("Рецепти") if compact else tr("Рецепти вимірювань"))
+        self.tabs.setTabText(4, tr("Екран") if compact else tr("Екран і кнопки"))
         self.tab_bar.setStyleSheet("QTabBar::tab { padding:7px 12px 7px 10px; font-size:13px; }" if compact else "")
         for b in self.dmm_btns:
             b.setText(b.labels[1] if compact else b.labels[0])
@@ -2350,7 +2368,7 @@ class Main(QMainWindow):
         else:
             self.screen_left.addWidget(self.diag_panel)
         cols = 6 if compact else 3
-        short = ["Ядро", "delay", "Цикл", "Макс.", "Прох.", "USB"]
+        short = [tr("Ядро"), "delay", tr("Цикл"), tr("Макс."), tr("Прох."), "USB"]
         for k, t in enumerate(self.diag_tiles.values()):
             self.diag_grid.addWidget(t, k // cols, k % cols)
             t.set_big(12 if compact else 15)
@@ -2386,14 +2404,14 @@ class Main(QMainWindow):
     def export_capture(self, kind):
         d = self.scope_view.data
         if not d or not d.get("valid"):
-            QMessageBox.information(self, "Експорт", "Немає захопленого кадру. Прилад має бути в режимі "
-                                    "осцилографа (Y-T).")
+            QMessageBox.information(self, tr("Експорт"), tr("Немає захопленого кадру. Прилад має бути в режимі "
+                                    "осцилографа (Y-T)."))
             return
         stamp = time.strftime("%Y%m%d-%H%M%S")
         if kind == "csv":
-            path = self.save_path("Зберегти CSV", "openscope-%s.csv" % stamp, "CSV (*.csv)")
+            path = self.save_path(tr("Зберегти CSV"), "openscope-%s.csv" % stamp, "CSV (*.csv)")
         else:
-            path = self.save_path("Зберегти для PulseView", "openscope-%s.sr" % stamp, "Сесія sigrok (*.sr)")
+            path = self.save_path(tr("Зберегти для PulseView"), "openscope-%s.sr" % stamp, tr("Сесія sigrok (*.sr)"))
         if not path:
             return
         try:
@@ -2402,16 +2420,16 @@ class Main(QMainWindow):
             else:
                 link.save_sigrok(path, d)
         except OSError as e:
-            QMessageBox.warning(self, "Помилка", str(e))
+            QMessageBox.warning(self, tr("Помилка"), str(e))
             return
-        note = "" if d.get("full") else " (стара прошивка: лише видимі 300 точок)"
-        self.notify("Збережено %d точок: %s%s" % (d["count"], path, note), saved=path)
+        note = "" if d.get("full") else tr(" (стара прошивка: лише видимі 300 точок)")
+        self.notify(tr("Збережено %d точок: %s%s") % (d["count"], path, note), saved=path)
 
     def csv_extras(self):
         """Додаткове до CSV: стовпець траси M і рядки-коментарі з вимірюваннями (усі - з усього буфера)."""
         sv = self.scope_view
         cols = [("M_" + sv.math["name"].replace("−", "-").replace("×", "*") + "_" +
-                 ("V2" if sv.math["unit"] == "В²" else "V"), sv.math["volts"])] if sv.math else []
+                 ("V2" if sv.math["unit"] == tr("В²") else "V"), sv.math["volts"])] if sv.math else []
         notes = []
         for i, m in enumerate(sv.meas):
             if not m:
@@ -2424,13 +2442,13 @@ class Main(QMainWindow):
         return cols, notes
 
     def export_png(self):
-        path = self.save_path("Зберегти знімок осцилограми", "openscope-%s.png" % time.strftime("%Y%m%d-%H%M%S"),
+        path = self.save_path(tr("Зберегти знімок осцилограми"), "openscope-%s.png" % time.strftime("%Y%m%d-%H%M%S"),
                               "PNG (*.png)")
         if path:
             if self.scope_view.grab().save(path):
-                self.notify("Збережено знімок: " + path, saved=path)
+                self.notify(tr("Збережено знімок: ") + path, saved=path)
             else:
-                QMessageBox.warning(self, "Помилка", "Не вдалося записати " + path)
+                QMessageBox.warning(self, tr("Помилка"), tr("Не вдалося записати ") + path)
 
     def fill_vdiv_items(self):
         for en, probe, vd, dc, pos in self.ch_w:
@@ -2438,7 +2456,7 @@ class Main(QMainWindow):
             x10 = probe.currentIndex() == 1
             vd.blockSignals(True)
             vd.clear()
-            vd.addItems(["%s/под" % vdiv_label(i, x10) for i in range(len(link.VDIV_BASE_MV))])
+            vd.addItems([tr("%s/под") % vdiv_label(i, x10) for i in range(len(link.VDIV_BASE_MV))])
             vd.setCurrentIndex(max(cur, 0))
             vd.blockSignals(False)
 
@@ -2465,7 +2483,7 @@ class Main(QMainWindow):
         for i, (en, probe, vd, dc, pos) in enumerate(self.ch_w):
             b = 6 + i * 5
             en.setChecked(bool(v[b]))
-            en.setText("УВІМК" if v[b] else "ВИМК")
+            en.setText(tr("УВІМК") if v[b] else tr("ВИМК"))
             probe.setCurrentIndex(v[b + 1])
             vd.setCurrentIndex(v[b + 2])
             dc.setCurrentIndex(0 if v[b + 3] else 1)
@@ -2487,14 +2505,14 @@ class Main(QMainWindow):
         self.w_tlevel_val.setStyleSheet("color:%s;" % T.CH[src])
         self.w_hpos_val.setText("%+d" % v[5])
         for i, pv in enumerate(self.pos_vals):
-            pv.setText("%+.1f под" % (v[10 + i * 5] / recipes.PX_PER_DIV))
+            pv.setText(tr("%+.1f под") % (v[10 + i * 5] / recipes.PX_PER_DIV))
 
     update_level_label = update_value_labels
 
     def user_edit(self, *_):
         if self.active_checks:
             self.active_checks = []
-            self.active_lbl.setText("Налаштування змінено вручну - рецепт не активний.")
+            self.active_lbl.setText(tr("Налаштування змінено вручну - рецепт не активний."))
             self.verdict_badge.hide()
             self.verdict_lbl.hide()
         self.last_edit = time.monotonic()
@@ -2517,7 +2535,7 @@ class Main(QMainWindow):
         self.scope_view.set_cfg(cfg)
         running = cfg.get("running", True)
         self.run_btn.setProperty("stopped", not running)
-        self.run_btn.setText("■ Стоп" if running else "▶ Старт")
+        self.run_btn.setText(tr("■ Стоп") if running else tr("▶ Старт"))
         self.run_btn.style().unpolish(self.run_btn)
         self.run_btn.style().polish(self.run_btn)
         if time.monotonic() - self.last_edit > 2.0 and not self.send_timer.isActive():
@@ -2537,30 +2555,30 @@ class Main(QMainWindow):
             on = bool(d and d.get("valid") and d["channels"][i]["enabled"])
             if cfg:
                 b = 6 + i * 5
-                head.setText("(%s/под, %s)" % (vdiv_label(cfg[b + 2], cfg[b + 1]), "DC" if cfg[b + 3] else "AC"))
-            state.setText("● АКТИВНИЙ" if on else "○ ВИМК")
+                head.setText(tr("(%s/под, %s)") % (vdiv_label(cfg[b + 2], cfg[b + 1]), "DC" if cfg[b + 3] else "AC"))
+            state.setText(tr("● АКТИВНИЙ") if on else tr("○ ВИМК"))
             state.setStyleSheet("color:%s; font-family:'%s'; font-size:10px; font-weight:bold;"
                                 % (T.GOOD if on else T.FAINT, T.MONO))
             for key in ("vpp", "mean", "min", "max"):
                 if m:
-                    tiles[key].set(*T.si(m[key], "В", 4))
+                    tiles[key].set(*T.si(m[key], tr("В"), 4))
                 else:
                     tiles[key].set("---")
             if m and m["freq"] > 0:
-                tiles["freq"].set(*T.si(m["freq"], "Гц", 4))
+                tiles["freq"].set(*T.si(m["freq"], tr("Гц"), 4))
             else:
                 tiles["freq"].set("---")
             if self.more_btn.isChecked():
                 self.show_more_meas(i, d)
         if d and d.get("upstream"):
             for i in range(2):
-                self.meas_heads[i][0].setText("(%s/под)" % d["channels"][i].get("vdiv_label", ""))
-            self.buf_lbl.setText("upstream: %d видимих точок, розгортка %s/под, %s" % (
-                d["count"], d.get("timebase") or "?", "іде" if d.get("running") else "стоп"))
+                self.meas_heads[i][0].setText(tr("(%s/под)") % d["channels"][i].get("vdiv_label", ""))
+            self.buf_lbl.setText(tr("upstream: %d видимих точок, розгортка %s/под, %s") % (
+                d["count"], d.get("timebase") or "?", tr("іде") if d.get("running") else tr("стоп")))
         elif d and d.get("valid"):
             sr = self.scope_view.sample_rate()
-            num, unit = T.si(sr, "Виб/с", 3) if sr else ("-", "")
-            self.buf_lbl.setText("Буфер: %d точок   АЦП: %s %s" % (d["count"], num, unit))
+            num, unit = T.si(sr, tr("Виб/с"), 3) if sr else ("-", "")
+            self.buf_lbl.setText(tr("Буфер: %d точок   АЦП: %s %s") % (d["count"], num, unit))
         self.update_verdict()
 
     # ----------------------------------------------------------- recipes tab
@@ -2573,14 +2591,14 @@ class Main(QMainWindow):
         h = QHBoxLayout(tab)
         h.setContentsMargins(8, 8, 8, 8)
         h.setSpacing(8)
-        lf, lv = T.panel("Каталог рецептів", T.MODE["recipes"])
+        lf, lv = T.panel(tr("Каталог рецептів"), T.MODE["recipes"])
         self.recipe_tree = QTreeWidget()
         self.recipe_tree.setHeaderHidden(True)
         self.recipe_tree.setIndentation(14)
         self.recipe_tree.currentItemChanged.connect(self.on_recipe_selected)
         lv.addWidget(self.recipe_tree, 1)
-        lv.addWidget(T.muted("★ - власні рецепти, файли в теці presets/.", True))
-        lv.addWidget(T.folder_button(recipes.PRESET_DIR, "Тека рецептів"))
+        lv.addWidget(T.muted(tr("★ - власні рецепти, файли в теці presets/."), True))
+        lv.addWidget(T.folder_button(recipes.PRESET_DIR, tr("Тека рецептів")))
         lf.setMinimumWidth(260)
         lf.setMaximumWidth(380)
         h.addWidget(lf, 1)
@@ -2592,7 +2610,7 @@ class Main(QMainWindow):
         hf, hv = T.panel()
         self.r_cat = QLabel("")
         self.r_cat.setStyleSheet("font-family:'%s'; font-size:11px; font-weight:bold;" % T.MONO)
-        self.r_title = QLabel("Оберіть рецепт ліворуч")
+        self.r_title = QLabel(tr("Оберіть рецепт ліворуч"))
         self.r_title.setFont(T.sans(20, True))
         self.r_title.setStyleSheet("color:%s;" % T.TEXT_BRIGHT)
         self.r_title.setWordWrap(True)
@@ -2607,7 +2625,7 @@ class Main(QMainWindow):
         self.r_connect_box.setStyleSheet("QFrame#Callout { border-left-color:%s; }" % T.CH[0])
         cv = QVBoxLayout(self.r_connect_box)
         cv.setContentsMargins(12, 8, 10, 8)
-        ct = QLabel("ЩО КУДИ ПІДКЛЮЧИТИ")
+        ct = QLabel(tr("ЩО КУДИ ПІДКЛЮЧИТИ"))
         ct.setObjectName("PanelTitle")
         ct.setStyleSheet("color:%s;" % T.CH[0])
         self.r_connect = QLabel("")
@@ -2618,7 +2636,7 @@ class Main(QMainWindow):
         # параметри + налаштування приладу поруч
         mid = QHBoxLayout()
         mid.setSpacing(8)
-        self.r_params_box, pv = T.panel("Параметри", T.MODE["recipes"])
+        self.r_params_box, pv = T.panel(tr("Параметри"), T.MODE["recipes"])
         self.r_form = QFormLayout()
         self.r_form.setHorizontalSpacing(12)
         self.r_form.setVerticalSpacing(6)
@@ -2626,7 +2644,7 @@ class Main(QMainWindow):
         pv.addLayout(self.r_form)
         pv.addStretch(1)
         mid.addWidget(self.r_params_box, 1)
-        sf, sv = T.panel("Налаштування приладу", T.MODE["scope"])
+        sf, sv = T.panel(tr("Налаштування приладу"), T.MODE["scope"])
         self.r_summary = QGridLayout()
         self.r_summary.setSpacing(4)
         sv.addLayout(self.r_summary)
@@ -2634,13 +2652,13 @@ class Main(QMainWindow):
         mid.addWidget(sf, 1)
         right.addLayout(mid)
         # поради і перевірки
-        self.r_tips_box, tv = T.panel("Поради", T.WARN)
+        self.r_tips_box, tv = T.panel(tr("Поради"), T.WARN)
         self.r_tips = QLabel("")
         self.r_tips.setWordWrap(True)
         self.r_tips.setStyleSheet("color:%s;" % T.WARN)
         tv.addWidget(self.r_tips)
         right.addWidget(self.r_tips_box)
-        self.r_checks_box, kv = T.panel("Що перевіряється", T.GOOD)
+        self.r_checks_box, kv = T.panel(tr("Що перевіряється"), T.GOOD)
         self.r_checks = QLabel("")
         self.r_checks.setWordWrap(True)
         self.r_checks.setStyleSheet("font-family:'%s'; font-size:11px;" % T.MONO)
@@ -2648,12 +2666,12 @@ class Main(QMainWindow):
         right.addWidget(self.r_checks_box)
         right.addStretch(1)
         # кнопки
-        self.r_apply = QPushButton("▶  Застосувати до приладу")
+        self.r_apply = QPushButton(tr("▶  Застосувати до приладу"))
         self.r_apply.setObjectName("Primary")
         self.r_apply.clicked.connect(self.recipe_apply)
-        save = QPushButton("Зберегти поточні як мій…")
+        save = QPushButton(tr("Зберегти поточні як мій…"))
         save.clicked.connect(self.recipe_save)
-        self.r_delete = QPushButton("Видалити мій")
+        self.r_delete = QPushButton(tr("Видалити мій"))
         self.r_delete.setObjectName("Danger")
         self.r_delete.clicked.connect(self.recipe_delete)
         right.addLayout(hbox(self.r_apply, save, None, self.r_delete))
@@ -2678,14 +2696,14 @@ class Main(QMainWindow):
             lib = recipes.load_library()
         except (OSError, ValueError, KeyError) as e:
             lib = []
-            QMessageBox.warning(self, "Рецепти", "Не вдалося прочитати бібліотеку рецептів: %s" % e)
+            QMessageBox.warning(self, tr("Рецепти"), tr("Не вдалося прочитати бібліотеку рецептів: %s") % e)
         self.recipe_tree.clear()
         cats = {}
         select_item = None
         for r in lib + recipes.load_user():
             cat = r.get("category", "Інше")
             if cat not in cats:
-                cats[cat] = QTreeWidgetItem([cat])
+                cats[cat] = QTreeWidgetItem([tr(cat)])
                 cats[cat].setFlags(Qt.ItemFlag.ItemIsEnabled)
                 cats[cat].setIcon(0, T.dot_icon(self.CAT_COLORS.get(cat, T.MUTED), 10))
                 cats[cat].setFont(0, T.sans(12, True))
@@ -2696,7 +2714,7 @@ class Main(QMainWindow):
             if select_name and r["name"] == select_name:
                 select_item = it
         for cat, it in cats.items():
-            it.setText(0, "%s  (%d)" % (cat, it.childCount()))
+            it.setText(0, "%s  (%d)" % (tr(cat), it.childCount()))
         self.recipe_tree.expandAll()
         if select_item:
             self.recipe_tree.setCurrentItem(select_item)
@@ -2710,7 +2728,7 @@ class Main(QMainWindow):
         if not r:
             return
         cat = r.get("category", "")
-        self.r_cat.setText(cat.upper())
+        self.r_cat.setText(tr(cat).upper())
         self.r_cat.setStyleSheet("font-family:'%s'; font-size:11px; font-weight:bold; color:%s;"
                                  % (T.MONO, self.CAT_COLORS.get(cat, T.MUTED)))
         self.r_title.setText(r["name"])
@@ -2744,7 +2762,7 @@ class Main(QMainWindow):
         try:
             v, summary, tips, checks = recipes.build(r, self.recipe_params())
         except (KeyError, ValueError, ZeroDivisionError) as e:
-            self.r_summary.addWidget(QLabel("Помилка в рецепті: %s" % e), 0, 0)
+            self.r_summary.addWidget(QLabel(tr("Помилка в рецепті: %s") % e), 0, 0)
             self.r_apply.setEnabled(False)
             return
         self.r_apply.setEnabled(True)
@@ -2757,7 +2775,7 @@ class Main(QMainWindow):
             self.r_summary.addWidget(chip, k, 0)
         gen = r.get("generator")
         if gen:
-            tips = tips + ["Буде також увімкнено генератор приладу: форма %d, %g Гц, %g В." % (
+            tips = tips + [tr("Буде також увімкнено генератор приладу: форма %d, %g Гц, %g В.") % (
                 gen["wave"], gen["freq_hz"], gen["amp_v"])]
         self.r_tips.setText("\n".join("⚠  " + t for t in tips))
         self.r_tips_box.setVisible(bool(tips))
@@ -2783,7 +2801,7 @@ class Main(QMainWindow):
         if not r:
             return
         if not self.worker:
-            QMessageBox.information(self, "Рецепт", "Спершу підключіться до приладу.")
+            QMessageBox.information(self, tr("Рецепт"), tr("Спершу підключіться до приладу."))
             return
         v, summary, tips, checks = recipes.build(r, self.recipe_params())
         gen = r.get("generator")
@@ -2803,12 +2821,12 @@ class Main(QMainWindow):
         self.active_lbl.setText("<b>%s</b>" % html.escape(r["name"]))
         self.active_lbl.setToolTip(summary)
         self.verdict_badge.setVisible(bool(checks))
-        self.verdict_badge.set_state(None, "ЧЕКАЮ ДАНИХ")
+        self.verdict_badge.set_state(None, tr("ЧЕКАЮ ДАНИХ"))
         self.verdict_lbl.setVisible(False)
         self.tabs.setCurrentIndex(0)
         if self.compact:
             self.side_tabs.setCurrentIndex(2)
-        self.notify("Застосовано рецепт: " + r["name"])
+        self.notify(tr("Застосовано рецепт: ") + r["name"])
 
     def update_verdict(self):
         if not self.active_checks:
@@ -2816,28 +2834,28 @@ class Main(QMainWindow):
         lines, states = [], []
         for ok, text in recipes.evaluate(self.active_checks, self.scope_view.meas):
             states.append(ok)
-            mark, color = ("…", T.MUTED) if ok is None else (("в нормі", T.GOOD) if ok else ("поза нормою", T.BAD))
+            mark, color = ("…", T.MUTED) if ok is None else ((tr("в нормі"), T.GOOD) if ok else (tr("поза нормою"), T.BAD))
             lines.append('<tr><td>• %s</td><td align="right" style="color:%s; padding-left:8px;"><b>%s</b></td></tr>'
                          % (html.escape(text), color, mark))
         self.verdict_lbl.setText('<table width="100%%">%s</table>' % "".join(lines))
         self.verdict_lbl.setVisible(True)
         if any(s is False for s in states):
-            self.verdict_badge.set_state(False, "ПОЗА НОРМОЮ")
+            self.verdict_badge.set_state(False, tr("ПОЗА НОРМОЮ"))
         elif states and all(s for s in states):
-            self.verdict_badge.set_state(True, "У НОРМІ")
+            self.verdict_badge.set_state(True, tr("У НОРМІ"))
         else:
-            self.verdict_badge.set_state(None, "ЧЕКАЮ ДАНИХ")
+            self.verdict_badge.set_state(None, tr("ЧЕКАЮ ДАНИХ"))
 
     def recipe_save(self):
-        name, ok = QInputDialog.getText(self, "Зберегти свій рецепт",
-                                        "Назва (налаштування беруться з вкладки «Осцилограф»):")
+        name, ok = QInputDialog.getText(self, tr("Зберегти свій рецепт"),
+                                        tr("Назва (налаштування беруться з вкладки «Осцилограф»):"))
         if not ok or not name.strip():
             return
-        desc, _ = QInputDialog.getText(self, "Опис", "Короткий опис, що міряємо (необов'язково):")
+        desc, _ = QInputDialog.getText(self, tr("Опис"), tr("Короткий опис, що міряємо (необов'язково):"))
         try:
             recipes.save_user(name, self.read_widgets(), desc)
         except OSError as e:
-            QMessageBox.warning(self, "Помилка", str(e))
+            QMessageBox.warning(self, tr("Помилка"), str(e))
             return
         self.reload_recipes(select_name=name.strip())
 
@@ -2845,19 +2863,19 @@ class Main(QMainWindow):
         r = self.r_current
         if not r or "_file" not in r:
             return
-        if QMessageBox.question(self, "Видалити", "Видалити свій рецепт «%s»?" % r["name"]) != \
+        if QMessageBox.question(self, tr("Видалити"), tr("Видалити свій рецепт «%s»?") % r["name"]) != \
                 QMessageBox.StandardButton.Yes:
             return
         try:
             os.remove(r["_file"])
         except OSError as e:
-            QMessageBox.warning(self, "Помилка", str(e))
+            QMessageBox.warning(self, tr("Помилка"), str(e))
         self.reload_recipes()
 
     # ------------------------------------------------------------ DMM tab
-    DMM_LABELS = [("АВТО", "автовибір"), ("DC V", "постійна"), ("AC V", "змінна"), ("Ω", "опір"),
-                  ("ДІОД", "падіння"), ("ЄМНІСТЬ", "конденсатор"), ("LIVE", "фаза"),
-                  ("ПРОЗВОНКА", "писк ≤ 50 Ом")]
+    DMM_LABELS = [(tr("АВТО"), tr("автовибір")), ("DC V", tr("постійна")), ("AC V", tr("змінна")), ("Ω", tr("опір")),
+                  (tr("ДІОД"), tr("падіння")), (tr("ЄМНІСТЬ"), tr("конденсатор")), ("LIVE", tr("фаза")),
+                  (tr("ПРОЗВОНКА"), tr("писк ≤ 50 Ом"))]
 
     def build_dmm_tab(self):
         tab = QWidget()
@@ -2867,7 +2885,7 @@ class Main(QMainWindow):
         green = T.MODE["dmm"]
 
         # режими - великі кнопки на всю ширину
-        mf, mv = T.panel("Режим мультиметра", green)
+        mf, mv = T.panel(tr("Режим мультиметра"), green)
         row = QHBoxLayout()
         row.setSpacing(6)
         self.dmm_btns = []
@@ -2876,7 +2894,7 @@ class Main(QMainWindow):
             b.setCheckable(True)
             b.setMinimumHeight(52)
             b.labels = ("%s\n%s" % (name, sub), name)
-            b.setToolTip("Режим приладу %s" % link.DMM_MODES[i])
+            b.setToolTip(tr("Режим приладу %s") % link.DMM_MODES[i])
             b.setStyleSheet("QPushButton { font-size:15px; font-weight:bold; background:%s; border:1px solid %s;"
                             " border-radius:4px; color:%s; }"
                             "QPushButton:hover { border-color:%s; color:%s; }"
@@ -2891,12 +2909,12 @@ class Main(QMainWindow):
         top = QHBoxLayout()
         top.setSpacing(8)
         # показ і статистика
-        rf, rv = T.panel("Показ", green)
+        rf, rv = T.panel(tr("Показ"), green)
         rf.setStyleSheet("QFrame#Panel { background:%s; }" % T.CANVAS)
         self.dmm_mode_lbl = QLabel("-")
         self.dmm_mode_lbl.setStyleSheet("color:%s; font-family:'%s'; font-size:13px; font-weight:bold;"
                                         % (green, T.MONO))
-        self.dmm_rel = QCheckBox("Відносний (нуль = поточне)")
+        self.dmm_rel = QCheckBox(tr("Відносний (нуль = поточне)"))
         self.dmm_rel.toggled.connect(self.on_dmm_rel)
         rv.addLayout(hbox(self.dmm_mode_lbl, None, self.dmm_rel))
         self.reading = QLabel("---")
@@ -2910,18 +2928,18 @@ class Main(QMainWindow):
         sg = QHBoxLayout()
         sg.setSpacing(6)
         self.dmm_tiles = {}
-        for key, name in (("min", "Мін"), ("max", "Макс"), ("avg", "Середнє"), ("sigma", "σ"), ("n", "Вимірів")):
+        for key, name in (("min", tr("Мін")), ("max", tr("Макс")), ("avg", tr("Середнє")), ("sigma", "σ"), ("n", tr("Вимірів"))):
             t = T.Tile(name, T.TEXT if key == "n" else green, big=16)
             self.dmm_tiles[key] = t
             sg.addWidget(t)
         rv.addLayout(sg)
-        self.dmm_stats_note = T.muted("Статистика - за вимірами на графіку (з моменту зміни режиму або «Очистити»).",
+        self.dmm_stats_note = T.muted(tr("Статистика - за вимірами на графіку (з моменту зміни режиму або «Очистити»)."),
                                       True)
         rv.addWidget(self.dmm_stats_note)
         # допуск: межі в основних одиницях (прилад сам перемикає мВ/В, кОм/МОм)
-        self.tol_on = QCheckBox("Допуск")
-        self.tol_on.setToolTip("Перевіряти кожен вимір: чи він між «від» і «до». Межі - в основних одиницях\n"
-                               "(В, Ом, Ф, А), тож перемикання меж приладу (мВ ↔ В) їм не заважає.")
+        self.tol_on = QCheckBox(tr("Допуск"))
+        self.tol_on.setToolTip(tr("Перевіряти кожен вимір: чи він між «від» і «до». Межі - в основних одиницях\n"
+                               "(В, Ом, Ф, А), тож перемикання меж приладу (мВ ↔ В) їм не заважає."))
         self.tol_low = QDoubleSpinBox()
         self.tol_high = QDoubleSpinBox()
         for w in (self.tol_low, self.tol_high):
@@ -2929,56 +2947,56 @@ class Main(QMainWindow):
             w.setDecimals(6)
             w.setKeyboardTracking(False)
             w.valueChanged.connect(self.tol_changed)
-        self.tol_unit = T.muted("В")
-        self.tol_beep = QCheckBox("Звук")
-        self.tol_beep.setToolTip("Сигнал ПК, коли вимір виходить за межі (і далі раз на 2 с, поки поза допуском)")
+        self.tol_unit = T.muted(tr("В"))
+        self.tol_beep = QCheckBox(tr("Звук"))
+        self.tol_beep.setToolTip(tr("Сигнал ПК, коли вимір виходить за межі (і далі раз на 2 с, поки поза допуском)"))
         self.tol_verdict = QLabel("")
         self.tol_verdict.setFont(T.mono(13, True))
         self.tol_on.toggled.connect(self.tol_changed)
-        rv.addLayout(hbox(self.tol_on, T.muted("від"), self.tol_low, T.muted("до"), self.tol_high, self.tol_unit,
+        rv.addLayout(hbox(self.tol_on, T.muted(tr("від")), self.tol_low, T.muted(tr("до")), self.tol_high, self.tol_unit,
                           self.tol_beep, None, self.tol_verdict))
         self.tol = dmm_stats.Tolerance()
         self.tol_base_unit = None
         top.addWidget(rf, 3)
 
         # запис у файл
-        cf, cv = T.panel("Запис вимірів у файл", T.BAD)
+        cf, cv = T.panel(tr("Запис вимірів у файл"), T.BAD)
         self.rec_state = QLabel()
         self.rec_state.setFont(T.mono(15, True))
         self.rec_info = QLabel()
         self.rec_info.setStyleSheet("font-family:'%s'; font-size:12px;" % T.MONO)
-        self.rec_start = QPushButton("●  Почати запис")
+        self.rec_start = QPushButton(tr("●  Почати запис"))
         self.rec_start.setMinimumHeight(38)
         self.rec_start.setStyleSheet("QPushButton { font-size:14px; font-weight:bold; color:%s; border-color:%s;"
                                      " background:%s; } QPushButton:disabled { color:%s; border-color:%s; }"
                                      % (T.BAD, T.BAD, T.BAD_DIM, T.FAINT, T.BORDER))
         self.rec_start.clicked.connect(self.dmm_rec_start)
-        self.rec_stop = QPushButton("■  Зупинити")
+        self.rec_stop = QPushButton(tr("■  Зупинити"))
         self.rec_stop.setMinimumHeight(38)
         self.rec_stop.setStyleSheet("QPushButton { font-size:14px; font-weight:bold; }")
         self.rec_stop.clicked.connect(self.dmm_rec_stop)
-        self.rec_save = QPushButton("Зберегти запис у CSV…")
+        self.rec_save = QPushButton(tr("Зберегти запис у CSV…"))
         self.rec_save.clicked.connect(self.dmm_save)
-        self.rec_clear = QPushButton("Очистити запис")
+        self.rec_clear = QPushButton(tr("Очистити запис"))
         self.rec_clear.clicked.connect(self.dmm_rec_clear)
         cv.addWidget(self.rec_state)
         cv.addWidget(self.rec_info)
         cv.addLayout(hbox(self.rec_start, self.rec_stop))
         cv.addLayout(hbox(self.rec_save, self.rec_clear))
-        self.rec_note = T.muted("Пишеться кожен вимір приладу (~10 за секунду): дата й час, секунди від початку, "
+        self.rec_note = T.muted(tr("Пишеться кожен вимір приладу (~10 за секунду): дата й час, секунди від початку, "
                                 "значення, одиниця, режим, а з увімкненим допуском - ще «у допуску» (1/0) і окремий "
                                 "файл лише з виходами за межі. Запис іде, навіть якщо графік на паузі чи ти на іншій "
-                                "вкладці. Файл CSV відкривається в Excel / LibreOffice.", True)
+                                "вкладці. Файл CSV відкривається в Excel / LibreOffice."), True)
         cv.addWidget(self.rec_note)
         cv.addStretch(1)
         top.addWidget(cf, 2)
         lay.addLayout(top, 3)
 
         # графік (як був)
-        self.dmm_pause = QCheckBox("Пауза графіка")
-        clear = QPushButton("Очистити графік")
+        self.dmm_pause = QCheckBox(tr("Пауза графіка"))
+        clear = QPushButton(tr("Очистити графік"))
         clear.clicked.connect(self.dmm_clear)
-        gf, gv = T.panel("Графік (останні 5 хв)", green, [self.dmm_pause, clear])
+        gf, gv = T.panel(tr("Графік (останні 5 хв)"), green, [self.dmm_pause, clear])
         self.dmm_graph = DmmGraph()
         gv.addWidget(self.dmm_graph, 1)
         lay.addWidget(gf, 2)
@@ -3008,7 +3026,7 @@ class Main(QMainWindow):
         self.dmm_rec_update()
 
     def dmm_rec_clear(self):
-        if self.dmm_rec and QMessageBox.question(self, "Запис", "Очистити %d записаних вимірів?" % len(self.dmm_rec)) \
+        if self.dmm_rec and QMessageBox.question(self, tr("Запис"), tr("Очистити %d записаних вимірів?") % len(self.dmm_rec)) \
                 != QMessageBox.StandardButton.Yes:
             return
         self.dmm_rec = []
@@ -3018,15 +3036,15 @@ class Main(QMainWindow):
     def dmm_rec_update(self):
         n = len(self.dmm_rec)
         if self.dmm_recording:
-            self.rec_state.setText("● ЙДЕ ЗАПИС")
+            self.rec_state.setText(tr("● ЙДЕ ЗАПИС"))
             self.rec_state.setStyleSheet("color:%s;" % T.BAD)
         else:
-            self.rec_state.setText("■ ЗАПИС ЗУПИНЕНО" if n else "Запис не ведеться")
+            self.rec_state.setText(tr("■ ЗАПИС ЗУПИНЕНО") if n else tr("Запис не ведеться"))
             self.rec_state.setStyleSheet("color:%s;" % (T.TEXT if n else T.MUTED))
         dur = (self.dmm_rec[-1][1] if n else 0.0)
-        self.rec_info.setText("Записано: %d вимірів, %02d:%02d:%02d" % (n, dur // 3600, dur % 3600 // 60, dur % 60))
+        self.rec_info.setText(tr("Записано: %d вимірів, %02d:%02d:%02d") % (n, dur // 3600, dur % 3600 // 60, dur % 60))
         self.rec_start.setEnabled(not self.dmm_recording)
-        self.rec_start.setText("●  Продовжити запис" if n and not self.dmm_recording else "●  Почати запис")
+        self.rec_start.setText(tr("●  Продовжити запис") if n and not self.dmm_recording else tr("●  Почати запис"))
         self.rec_stop.setEnabled(self.dmm_recording)
         self.rec_save.setEnabled(bool(n))
         self.rec_clear.setEnabled(bool(n))
@@ -3039,7 +3057,7 @@ class Main(QMainWindow):
         lay.setSpacing(8)
         purple = T.MODE["gen"]
         # вузька колонка форм: 2 стовпці
-        wf, wv = T.panel("Форма сигналу", purple)
+        wf, wv = T.panel(tr("Форма сигналу"), purple)
         self.g_tiles_grid = QGridLayout()
         self.g_tiles_grid.setSpacing(4)
         wv.addLayout(self.g_tiles_grid)
@@ -3048,17 +3066,17 @@ class Main(QMainWindow):
         self.g_wave = QComboBox()                   # прихований: зберігає номер форми з прошивки
         self.g_wave.hide()
         wv.addWidget(self.g_wave)
-        self.g_waves_note = T.muted("Список форм прийде з приладу після підключення (прошивка u10+).", True)
+        self.g_waves_note = T.muted(tr("Список форм прийде з приладу після підключення (прошивка u10+)."), True)
         wv.addWidget(self.g_waves_note)
-        b = QPushButton("Редактор довільної форми…")
+        b = QPushButton(tr("Редактор довільної форми…"))
         b.setMinimumHeight(36)
-        b.setToolTip("Намалювати або вибрати форму і записати CSV на диск приладу (форма ARBITRARY)")
+        b.setToolTip(tr("Намалювати або вибрати форму і записати CSV на диск приладу (форма ARBITRARY)"))
         b.clicked.connect(self.open_arb_editor)
         wv.addWidget(b)
-        self.bode_btn = QPushButton("АЧХ (діаграма Боде)…")
+        self.bode_btn = QPushButton(tr("АЧХ (діаграма Боде)…"))
         self.bode_btn.setMinimumHeight(36)
-        self.bode_btn.setToolTip("Амплітудно- і фазочастотна характеристика схеми: генератор крокує частотою,\n"
-                                 "CH1 - вхід схеми, CH2 - вихід")
+        self.bode_btn.setToolTip(tr("Амплітудно- і фазочастотна характеристика схеми: генератор крокує частотою,\n"
+                                 "CH1 - вхід схеми, CH2 - вихід"))
         self.bode_btn.clicked.connect(self.open_bode)
         wv.addWidget(self.bode_btn)
         self.bode_win = None
@@ -3067,7 +3085,7 @@ class Main(QMainWindow):
 
         right = QVBoxLayout()
         right.setSpacing(8)
-        pf, pv = T.panel("Передперегляд", purple)
+        pf, pv = T.panel(tr("Передперегляд"), purple)
         self.g_preview = WavePreview()
         self.g_preview.setMinimumHeight(120)
         pv.addWidget(self.g_preview)
@@ -3077,13 +3095,13 @@ class Main(QMainWindow):
 
         self.g_wave_lbl = QLabel("SINE")
         self.g_wave_lbl.setStyleSheet("color:%s; font-family:'%s'; font-size:15px; font-weight:bold;" % (purple, T.MONO))
-        box, rv = T.panel("Налаштування генератора", purple, self.g_wave_lbl)
+        box, rv = T.panel(tr("Налаштування генератора"), purple, self.g_wave_lbl)
         rv.setSpacing(10)
         big = "font-family:'%s'; font-size:22px; font-weight:bold; min-height:40px; padding:2px 8px;" % T.MONO
         self.g_freq = QDoubleSpinBox()
         self.g_freq.setRange(1, 2000000)
         self.g_freq.setDecimals(0)
-        self.g_freq.setSuffix(" Гц")
+        self.g_freq.setSuffix(tr(" Гц"))
         self.g_freq.setValue(1000)
         self.g_freq.setGroupSeparatorShown(True)
         self.g_duty = QSpinBox()
@@ -3093,17 +3111,17 @@ class Main(QMainWindow):
         self.g_amp.setRange(0.1, 3.3)
         self.g_amp.setSingleStep(0.1)
         self.g_amp.setDecimals(1)
-        self.g_amp.setSuffix(" В")
-        quick = {"freq": [("100 Гц", 100), ("1 кГц", 1000), ("10 кГц", 10000), ("100 кГц", 100000), ("1 МГц", 1000000)],
-                 "amp": [("0.5 В", 0.5), ("1 В", 1.0), ("2 В", 2.0), ("3.3 В", 3.3)],
+        self.g_amp.setSuffix(tr(" В"))
+        quick = {"freq": [(tr("100 Гц"), 100), (tr("1 кГц"), 1000), (tr("10 кГц"), 10000), (tr("100 кГц"), 100000), (tr("1 МГц"), 1000000)],
+                 "amp": [(tr("0.5 В"), 0.5), (tr("1 В"), 1.0), (tr("2 В"), 2.0), (tr("3.3 В"), 3.3)],
                  "duty": [("10 %", 10), ("25 %", 25), ("50 %", 50), ("75 %", 75)]}
         form = QGridLayout()
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(4)
         self.g_duty_quick = []
-        for r, (key, name, w, hint) in enumerate((("freq", "Частота", self.g_freq, "1 Гц … 2 МГц"),
-                                                  ("amp", "Амплітуда", self.g_amp, "0.1 … 3.3 В"),
-                                                  ("duty", "Шпаруватість", self.g_duty, "лише RECT, TRIANGLE, SINK PLS"))):
+        for r, (key, name, w, hint) in enumerate((("freq", tr("Частота"), self.g_freq, tr("1 Гц … 2 МГц")),
+                                                  ("amp", tr("Амплітуда"), self.g_amp, tr("0.1 … 3.3 В")),
+                                                  ("duty", tr("Шпаруватість"), self.g_duty, tr("лише RECT, TRIANGLE, SINK PLS")))):
             w.setStyleSheet("QAbstractSpinBox { %s } QAbstractSpinBox::up-button, QAbstractSpinBox::down-button "
                             "{ width:22px; }" % big)
             lbl = QLabel(name)
@@ -3126,7 +3144,7 @@ class Main(QMainWindow):
         form.setColumnStretch(1, 1)
         rv.addLayout(form)
         rv.addStretch(1)
-        self.g_out = QPushButton("ВИХІД: ВИМК")
+        self.g_out = QPushButton(tr("ВИХІД: ВИМК"))
         self.g_out.setCheckable(True)
         self.g_out.setMinimumHeight(60)
         self.g_out.setStyleSheet(
@@ -3134,11 +3152,11 @@ class Main(QMainWindow):
             " border:1px solid %s; }"
             "QPushButton:checked { color:#f1e6ff; background:#2e1a4a; border:2px solid %s; }"
             % (T.MONO, T.MUTED, T.WELL, T.BORDER_STRONG, purple))
-        self.g_out.toggled.connect(lambda on: (self.g_out.setText("ВИХІД: УВІМК" if on else "ВИХІД: ВИМК"),
+        self.g_out.toggled.connect(lambda on: (self.g_out.setText(tr("ВИХІД: УВІМК") if on else tr("ВИХІД: ВИМК")),
                                                self.gen_edit()))
         rv.addWidget(self.g_out)
-        self.g_note = T.muted("Зміни надсилаються на прилад одразу. У режимі мультиметра генератор вимкнено "
-                              "самим приладом.", True)
+        self.g_note = T.muted(tr("Зміни надсилаються на прилад одразу. У режимі мультиметра генератор вимкнено "
+                              "самим приладом."), True)
         rv.addWidget(self.g_note)
         right.addWidget(box, 5)
         lay.addLayout(right, 1)
@@ -3227,7 +3245,7 @@ class Main(QMainWindow):
         self.g_duty.setValue(st["duty"])
         self.g_amp.setValue(st["amp_v"])
         self.g_out.setChecked(st["running"])
-        self.g_out.setText("ВИХІД: УВІМК" if st["running"] else "ВИХІД: ВИМК")
+        self.g_out.setText(tr("ВИХІД: УВІМК") if st["running"] else tr("ВИХІД: ВИМК"))
         for w in widgets:
             w.blockSignals(False)
         self.update_duty_enabled()
@@ -3256,22 +3274,22 @@ class Main(QMainWindow):
 
     # ------------------------------------------------------------- log tab
     LOG_DIR = paths.LOG_DIR
-    LOG_TAGS = {1: ("СТАРТ", T.GOOD), 2: ("КНОПКИ", T.FAINT), 3: ("КНОПКИ", T.MUTED), 4: ("КНОПКА", T.MODE["scope"]),
-                5: ("З ПК", T.MODE["scope"]), 6: ("ЦИКЛ", T.BAD), 7: ("РЕЖИМ", T.CH[1]), 8: ("МЕНЮ", T.MODE["recipes"]),
-                9: ("USB", T.MUTED), 10: ("УСЕРЕДН.", T.CH[0]), 11: ("ГЕНЕР.", T.MODE["gen"]),
-                12: ("БАТАРЕЯ", T.MODE["dmm"]), 13: ("КАЛІБР.", T.WARN), 14: ("ПРОЗВОН.", T.MODE["dmm"])}
+    LOG_TAGS = {1: (tr("СТАРТ"), T.GOOD), 2: (tr("КНОПКИ"), T.FAINT), 3: (tr("КНОПКИ"), T.MUTED), 4: (tr("КНОПКА"), T.MODE["scope"]),
+                5: (tr("З ПК"), T.MODE["scope"]), 6: (tr("ЦИКЛ"), T.BAD), 7: (tr("РЕЖИМ"), T.CH[1]), 8: (tr("МЕНЮ"), T.MODE["recipes"]),
+                9: ("USB", T.MUTED), 10: (tr("УСЕРЕДН."), T.CH[0]), 11: (tr("ГЕНЕР."), T.MODE["gen"]),
+                12: (tr("БАТАРЕЯ"), T.MODE["dmm"]), 13: (tr("КАЛІБР."), T.WARN), 14: (tr("ПРОЗВОН."), T.MODE["dmm"])}
 
     def build_log_tab(self):
         tab = QWidget()
         lay = QVBoxLayout(tab)
         lay.setContentsMargins(8, 8, 8, 8)
-        self.log_on = QCheckBox("Записувати журнал приладу (u12+)")
+        self.log_on = QCheckBox(tr("Записувати журнал приладу (u12+)"))
         self.log_on.setChecked(True)
         self.log_on.toggled.connect(self.set_log_flag)
-        self.log_keys_raw = QCheckBox("Показувати сирі стани кнопок")
+        self.log_keys_raw = QCheckBox(tr("Показувати сирі стани кнопок"))
         self.log_keys_raw.setChecked(True)
-        clear = QPushButton("Очистити вікно")
-        f, v = T.panel("Журнал подій приладу", T.MODE["log"], [self.log_on, self.log_keys_raw, clear])
+        clear = QPushButton(tr("Очистити вікно"))
+        f, v = T.panel(tr("Журнал подій приладу"), T.MODE["log"], [self.log_on, self.log_keys_raw, clear])
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(5000)
@@ -3281,13 +3299,13 @@ class Main(QMainWindow):
         pathf.setObjectName("Well")
         pl = QHBoxLayout(pathf)
         pl.setContentsMargins(10, 6, 6, 6)
-        self.log_path_lbl = QLabel("Файл журналу створюється при підключенні.")
+        self.log_path_lbl = QLabel(tr("Файл журналу створюється при підключенні."))
         self.log_path_lbl.setStyleSheet("font-size:13px;")
         self.log_path_lbl.setWordWrap(True)
         self.log_path_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         pl.addWidget(self.log_path_lbl, 1)
         pl.addWidget(T.folder_button(lambda: (os.makedirs(self.LOG_DIR, exist_ok=True), self.LOG_DIR)[1],
-                                     "Тека журналів"))
+                                     tr("Тека журналів")))
         v.addWidget(pathf)
         lay.addWidget(f)
         self.log_file = None
@@ -3300,14 +3318,14 @@ class Main(QMainWindow):
     def open_log_file(self):
         try:
             os.makedirs(self.LOG_DIR, exist_ok=True)
-            path = os.path.join(self.LOG_DIR, "прилад-%s.log" % time.strftime("%Y%m%d-%H%M%S"))
+            path = os.path.join(self.LOG_DIR, tr("прилад-%s.log") % time.strftime("%Y%m%d-%H%M%S"))
             self.log_file = open(path, "a", encoding="utf-8")
-            self.log_path_lbl.setText("Пишеться у файл: " + path)
+            self.log_path_lbl.setText(tr("Пишеться у файл: ") + path)
         except OSError as e:
             self.log_file = None
-            self.log_path_lbl.setText("Не вдалося створити файл журналу: %s" % e)
+            self.log_path_lbl.setText(tr("Не вдалося створити файл журналу: %s") % e)
 
-    def log_line(self, text, show=True, tag=("ПК", T.TEXT)):
+    def log_line(self, text, show=True, tag=(tr("ПК"), T.TEXT)):
         stamp = "%s.%03d" % (time.strftime("%H:%M:%S"), int(time.time() * 1000) % 1000)
         if show:
             label = html.escape(tag[0].ljust(8)).replace(" ", "&nbsp;")
@@ -3320,21 +3338,21 @@ class Main(QMainWindow):
     def on_devlog(self, payload):
         now_ms, dropped, recs = payload
         if dropped:
-            self.log_line("загублено %d записів - буфер приладу переповнився між читаннями" % dropped,
-                          tag=("УВАГА", T.BAD))
+            self.log_line(tr("загублено %d записів - буфер приладу переповнився між читаннями") % dropped,
+                          tag=(tr("УВАГА"), T.BAD))
         for ms, kind, data in recs:
             show = kind != 2 or self.log_keys_raw.isChecked()
-            tag = self.LOG_TAGS.get(kind, ("ПОДІЯ", T.MUTED))
+            tag = self.LOG_TAGS.get(kind, (tr("ПОДІЯ"), T.MUTED))
             text = link.describe_log(kind, data)
-            self.log_line("прилад %9.3f с  %s" % (ms / 1000.0, text), show, tag)
+            self.log_line(tr("прилад %9.3f с  %s") % (ms / 1000.0, text), show, tag)
             if kind == 12:
                 charging = bool(data >> 23)
                 pct, mv = (data >> 16) & 0x7F, data & 0xFFFF
-                self.status_line.set_part(self.status_line.battery, "Батарея: заряджається, %d мВ" % mv
-                                          if charging else "Батарея %d %%" % pct,
+                self.status_line.set_part(self.status_line.battery, tr("Батарея: заряджається, %d мВ") % mv
+                                          if charging else tr("Батарея %d %%") % pct,
                                           T.WARN if charging else None)
             elif kind == 4:
-                self.set_last_key("%s (на приладі)" % link.key_names(data))
+                self.set_last_key(tr("%s (на приладі)") % link.key_names(data))
 
     # -------------------------------------------------- screen / keys tab
     # кнопки приладу: (підпис на корпусі, значок, ім'я для команди KEY, клавіша ПК)
@@ -3350,22 +3368,22 @@ class Main(QMainWindow):
         # ліва половина: дзеркало і діагностика
         left = QVBoxLayout()
         left.setSpacing(8)
-        self.screen_on = QCheckBox("Живе дзеркало")
-        self.screen_on.setToolTip("Приблизно 2 кадри/с; поки увімкнено, прилад трохи повільніший")
+        self.screen_on = QCheckBox(tr("Живе дзеркало"))
+        self.screen_on.setToolTip(tr("Приблизно 2 кадри/с; поки увімкнено, прилад трохи повільніший"))
         self.screen_on.toggled.connect(self.set_screen_flag)
         self.frame_lbl = QLabel("")
         self.frame_lbl.setStyleSheet("color:%s; font-family:'%s'; font-size:11px;" % (T.MUTED, T.MONO))
         png = QPushButton("PNG")
-        png.setToolTip("Зберегти знімок екрана приладу (×2, без згладжування)")
+        png.setToolTip(tr("Зберегти знімок екрана приладу (×2, без згладжування)"))
         png.clicked.connect(self.save_screen_png)
-        self.shot_btn = QPushButton("Знімок екрана")
-        self.shot_btn.setToolTip("Прошивка upstream: прилад зберігає екран як IMG_NN.BMP на своєму диску,\n"
-                                 "програма показує його тут. Потрібен режим USB ДИСК+COM.")
+        self.shot_btn = QPushButton(tr("Знімок екрана"))
+        self.shot_btn.setToolTip(tr("Прошивка upstream: прилад зберігає екран як IMG_NN.BMP на своєму диску,\n"
+                                 "програма показує його тут. Потрібен режим USB ДИСК+COM."))
         self.shot_btn.clicked.connect(self.take_shot)
         self.shot_btn.hide()
-        mf, mv = T.panel("Дзеркало екрана приладу", T.MODE["scope"],
+        mf, mv = T.panel(tr("Дзеркало екрана приладу"), T.MODE["scope"],
                          [self.frame_lbl, self.shot_btn, self.screen_on, png])
-        self.screen_lbl = QLabel("Дзеркало вимкнено - увімкни «Живе дзеркало»")
+        self.screen_lbl = QLabel(tr("Дзеркало вимкнено - увімкни «Живе дзеркало»"))
         self.screen_lbl.setMinimumSize(320, 240)
         self.screen_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.screen_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -3375,28 +3393,28 @@ class Main(QMainWindow):
         mv.addWidget(self.scale_lbl)
         left.addWidget(mf, 1)
 
-        diag_btn = QPushButton("▷ Виміряти цикл")
+        diag_btn = QPushButton(tr("▷ Виміряти цикл"))
         diag_btn.clicked.connect(self.ask_timing)
-        df, dv = T.panel("Діагностика (u10+)", T.MODE["recipes"], diag_btn)
+        df, dv = T.panel(tr("Діагностика (u10+)"), T.MODE["recipes"], diag_btn)
         dg = QGridLayout()
         dg.setSpacing(5)
         self.diag_grid = dg
         self.diag_tiles = {}
-        for k, (key_, name) in enumerate((("cpu", "Частота ядра"), ("delay", "delay_ms(1)"), ("avg", "Цикл, сер."),
-                                          ("max", "Цикл, макс."), ("loops", "Проходів"), ("usb", "Помилки USB"))):
+        for k, (key_, name) in enumerate((("cpu", tr("Частота ядра")), ("delay", "delay_ms(1)"), ("avg", tr("Цикл, сер.")),
+                                          ("max", tr("Цикл, макс.")), ("loops", tr("Проходів")), ("usb", tr("Помилки USB")))):
             t = T.Tile(name, T.TEXT, big=15)
             self.diag_tiles[key_] = t
             dg.addWidget(t, k // 3, k % 3)
         dv.addLayout(dg)
-        self.diag_lbl = T.muted("Для чистого виміру вимкни дзеркало на кілька секунд. Розрахунок циклу - 20 мс, "
-                                "delay_ms(1) має бути 1000 мкс.", True)
+        self.diag_lbl = T.muted(tr("Для чистого виміру вимкни дзеркало на кілька секунд. Розрахунок циклу - 20 мс, "
+                                "delay_ms(1) має бути 1000 мкс."), True)
         dv.addWidget(self.diag_lbl)
         left.addWidget(df)
         self.diag_panel, self.screen_left = df, left
         h.addLayout(left, 1)
 
         # права половина: клавіатура як на приладі
-        kf, kv = T.panel("Кнопки приладу", T.MODE["recipes"])
+        kf, kv = T.panel(tr("Кнопки приладу"), T.MODE["recipes"])
         body = QFrame()
         body.setStyleSheet("QFrame#Body { background:#24272b; border:1px solid #3a3f45; border-radius:18px; }")
         body.setObjectName("Body")
@@ -3414,7 +3432,7 @@ class Main(QMainWindow):
             b = QPushButton(label)
             b.setFixedSize(w, hgt)
             b.setStyleSheet(key_css + extra)
-            b.setToolTip("%s - клавіша ПК: %s (на цій вкладці)" % (label.replace("\n", " "), hint))
+            b.setToolTip(tr("%s - клавіша ПК: %s (на цій вкладці)") % (label.replace("\n", " "), hint))
             b.clicked.connect(lambda _=False, n=name: self.press(n))
             return b
 
@@ -3425,7 +3443,7 @@ class Main(QMainWindow):
         power = QPushButton("⏻")
         power.setFixedSize(54, 54)
         power.setEnabled(False)
-        power.setToolTip("Живлення - з ПК не натискається (після вимкнення зв'язок по USB зникне)")
+        power.setToolTip(tr("Живлення - з ПК не натискається (після вимкнення зв'язок по USB зникне)"))
         power.setStyleSheet("QPushButton { background:#2a2d31; border:3px solid #e0393e; border-radius:26px;"
                             " color:#e0393e; font-size:22px; }")
         g.addWidget(power, 3, 0, Qt.AlignmentFlag.AlignCenter)
@@ -3433,7 +3451,7 @@ class Main(QMainWindow):
         g.addWidget(key("SAVE", "SAVE", "S"), 2, 3, Qt.AlignmentFlag.AlignCenter)
         menu = QPushButton("MENU")
         menu.setFixedSize(56, 56)
-        menu.setToolTip("MENU - клавіша ПК: M або Esc (на цій вкладці)")
+        menu.setToolTip(tr("MENU - клавіша ПК: M або Esc (на цій вкладці)"))
         menu.setStyleSheet("QPushButton { background:#2a2d31; border:3px solid #f08a24; border-radius:26px;"
                            " color:#f08a24; font-size:12px; font-weight:bold; padding:0; }"
                            "QPushButton:hover { background:#3a2c1e; } QPushButton:pressed { background:#4a3420; }")
@@ -3461,31 +3479,31 @@ class Main(QMainWindow):
         kv.addStretch(1)
         kv.addWidget(body, 0, Qt.AlignmentFlag.AlignHCenter)
         kv.addStretch(1)
-        self.last_key_lbl = QLabel("Останнє: -")
+        self.last_key_lbl = QLabel(tr("Останнє: -"))
         self.last_key_lbl.setStyleSheet("background:%s; border:1px solid %s; padding:4px 8px; font-family:'%s';"
                                         "font-size:12px;" % (T.WELL, T.BORDER, T.MONO))
         kv.addWidget(self.last_key_lbl)
-        self.keys_legend = T.muted("Клавіші ПК (коли відкрита ця вкладка): стрілки, Enter = OK (старт/стоп), M або "
+        self.keys_legend = T.muted(tr("Клавіші ПК (коли відкрита ця вкладка): стрілки, Enter = OK (старт/стоп), M або "
                                    "Esc = MENU, A = AUTO, S = SAVE, 1 / 2 = CH1 / CH2, F1…F4 = MOVE, SELECT, "
-                                   "TRIGGER, PRM.\nДовге натискання: Shift + клік або Shift + клавіша.", True)
+                                   "TRIGGER, PRM.\nДовге натискання: Shift + клік або Shift + клавіша."), True)
         kv.addWidget(self.keys_legend)
         self.screen_right = kv
         h.addWidget(kf, 1)
         return tab
 
     def set_last_key(self, text):
-        self.last_key_lbl.setText("Останнє: %s   %s" % (text, time.strftime("%H:%M:%S")))
+        self.last_key_lbl.setText(tr("Останнє: %s   %s") % (text, time.strftime("%H:%M:%S")))
 
     def save_screen_png(self):
         img = getattr(self, "last_screen", None)
         if img is None:
-            QMessageBox.information(self, "Знімок", "Ще немає кадру - увімкни «Живе дзеркало».")
+            QMessageBox.information(self, tr("Знімок"), tr("Ще немає кадру - увімкни «Живе дзеркало»."))
             return
-        path = self.save_path("Зберегти екран приладу", "прилад-%s.png" % time.strftime("%Y%m%d-%H%M%S"),
+        path = self.save_path(tr("Зберегти екран приладу"), tr("прилад-%s.png") % time.strftime("%Y%m%d-%H%M%S"),
                               "PNG (*.png)")
         if path and img.scaled(640, 480, Qt.AspectRatioMode.KeepAspectRatio,
                                Qt.TransformationMode.FastTransformation).save(path):
-            self.notify("Збережено знімок екрана: " + path, saved=path)
+            self.notify(tr("Збережено знімок екрана: ") + path, saved=path)
 
     def ask_timing(self):
         if self.worker:
@@ -3501,23 +3519,23 @@ class Main(QMainWindow):
 
     def on_timing(self, t):
         if not t:
-            self.diag_lbl.setText("Прошивка не повідомляє час циклу (потрібна u10+).")
+            self.diag_lbl.setText(tr("Прошивка не повідомляє час циклу (потрібна u10+)."))
             return
         if not t["cpu_mhz"]:
-            self.diag_lbl.setText("Немає кадрів USB SOF - виміряти не вдалося.")
+            self.diag_lbl.setText(tr("Немає кадрів USB SOF - виміряти не вдалося."))
             return
         d = self.diag_tiles
-        d["cpu"].set("%.1f" % t["cpu_mhz"], "МГц")
-        d["delay"].set("%d" % t["delay1_us"], "мкс")
-        d["avg"].set("%.1f" % t["loop_avg_ms"], "мс")
-        d["max"].set("%d" % t["loop_max_ms"], "мс")
+        d["cpu"].set("%.1f" % t["cpu_mhz"], tr("МГц"))
+        d["delay"].set("%d" % t["delay1_us"], tr("мкс"))
+        d["avg"].set("%.1f" % t["loop_avg_ms"], tr("мс"))
+        d["max"].set("%d" % t["loop_max_ms"], tr("мс"))
         d["loops"].set("%d" % t["loops"])
         d["usb"].set("%d" % t.get("usb_errors", 0))
         ok = abs(t["delay1_us"] - 1000) <= 20 and t["loop_avg_ms"] <= 25
         d["delay"].value.setStyleSheet("color:%s;" % (T.GOOD if abs(t["delay1_us"] - 1000) <= 20 else T.BAD))
-        self.diag_lbl.setText("Виміряно о %s. %s" % (time.strftime("%H:%M:%S"),
-                                                    "Усе в нормі." if ok else "Є відхилення від розрахунку."))
-        Worker.log("цикл приладу: %s" % t)
+        self.diag_lbl.setText(tr("Виміряно о %s. %s") % (time.strftime("%H:%M:%S"),
+                                                    tr("Усе в нормі.") if ok else tr("Є відхилення від розрахунку.")))
+        Worker.log(tr("цикл приладу: %s") % t)
 
     # ---------------------------------------------------------------- ports
     def fill_ports(self):
@@ -3535,7 +3553,7 @@ class Main(QMainWindow):
             self.ports.setCurrentIndex(i)
 
     def set_conn_ui(self, on):
-        self.connect_btn.setText("Відключитись" if on else "Підключитись")
+        self.connect_btn.setText(tr("Відключитись") if on else tr("Підключитись"))
         self.connect_btn.setProperty("connected", on)
         self.connect_btn.style().unpolish(self.connect_btn)
         self.connect_btn.style().polish(self.connect_btn)
@@ -3554,11 +3572,11 @@ class Main(QMainWindow):
         self.status_line.set_part(self.status_line.fw, ("FW " + fw.rsplit("-", 1)[-1]) if fw else "")
         self.set_upstream_ui(info.get("protocol") == "upstream")
         if self.upstream:
-            self.dev_lbl.setText("FNIRSI 2C23T · прошивка upstream %s · обмежений режим" % fw)
+            self.dev_lbl.setText(tr("FNIRSI 2C23T · прошивка upstream %s · обмежений режим") % fw)
             self.dev_lbl.setToolTip(
-                "Прошивка без протоколу форку: доступні мультиметр, генератор, кнопки, осцилограф (300 точок, "
-                "налаштування кроками). Немає: повного буфера, налаштувань осцилографа, рецептів, дзеркала, журналу.")
-            self.status_line.showMessage("Прошивка upstream: обмежений режим", 10000)
+                tr("Прошивка без протоколу форку: доступні мультиметр, генератор, кнопки, осцилограф (300 точок, "
+                "налаштування кроками). Немає: повного буфера, налаштувань осцилографа, рецептів, дзеркала, журналу."))
+            self.status_line.showMessage(tr("Прошивка upstream: обмежений режим"), 10000)
             self.sync_upstream_mode()
 
     upstream = False
@@ -3567,7 +3585,7 @@ class Main(QMainWindow):
     def set_upstream_ui(self, on):
         """Протокол upstream: вимкнути те, чого в ньому немає, показати кроки осцилографа."""
         self.upstream = on
-        why = "Недоступно з прошивкою upstream (потрібен протокол форку)" if on else ""
+        why = tr("Недоступно з прошивкою upstream (потрібен протокол форку)") if on else ""
         widgets = (self.read_btn, self.show_all, self.side_stack, self.r_apply, self.screen_on, self.log_on,
                    self.bode_btn)
         if not hasattr(self, "_tips"):
@@ -3582,7 +3600,7 @@ class Main(QMainWindow):
         self.up_row.setVisible(on)
         self.shot_btn.setVisible(on)
         if on and getattr(self, "last_screen", None) is None:
-            self.screen_lbl.setText("Прошивка upstream: живого дзеркала немає - натисни «Знімок екрана»")
+            self.screen_lbl.setText(tr("Прошивка upstream: живого дзеркала немає - натисни «Знімок екрана»"))
 
     def up_job(self, fn):
         if self.worker and self.upstream:
@@ -3604,7 +3622,7 @@ class Main(QMainWindow):
             return
         port = self.ports.currentData()
         if not port:
-            self.status_line.showMessage("Порт не вибрано")
+            self.status_line.showMessage(tr("Порт не вибрано"))
             return
         self.worker = Worker(port)
         self.worker.want_screen = self.screen_on.isChecked()
@@ -3625,7 +3643,7 @@ class Main(QMainWindow):
             self.worker.bode.connect(self.bode_win.on_event)
         if self.log_file is None:
             self.open_log_file()
-        self.log_line("--- підключення до %s" % port)
+        self.log_line(tr("--- підключення до %s") % port)
         self.worker.start()
         self.set_conn_ui(True)
         name = self.ports.currentText().split(":")[0]
@@ -3639,15 +3657,15 @@ class Main(QMainWindow):
             self.worker.running = False
             self.worker.wait(12000 if busy else 3000)
             self.worker = None
-            self.log_line("--- відключено")
+            self.log_line(tr("--- відключено"))
         self.set_conn_ui(False)
         self.set_upstream_ui(False)
         self.status_line.set_connected(False)
-        self.status_line.showMessage("Не підключено")
+        self.status_line.showMessage(tr("Не підключено"))
 
     def on_failed(self, msg):
         self.disconnect_dev()
-        self.status_line.showMessage("Зв'язок втрачено: " + msg)
+        self.status_line.showMessage(tr("Зв'язок втрачено: ") + msg)
 
     # ---------------------------------------------------------------- slots
     def set_screen_flag(self, on):
@@ -3664,7 +3682,7 @@ class Main(QMainWindow):
             self.dmm_last_mode = d["mode"]
         self.dmm_mode_lbl.setText(name)
         self.reading.setText("%s %s" % (d["value"], d["unit"]))
-        self.dmm_note.setText("" if d["real"] else "(ще немає виміру)")
+        self.dmm_note.setText("" if d["real"] else tr("(ще немає виміру)"))
         for i, b in enumerate(self.dmm_btns):
             b.setChecked(i == d["mode"])
         if self.dmm_recording and d["real"]:
@@ -3706,7 +3724,7 @@ class Main(QMainWindow):
             ok = self.tol_check(value, d["unit"], now)
             if self.dmm_recording and self.dmm_rec and self.dmm_rec[-1][2] == d["value"]:
                 self.dmm_rec[-1][5] = ok
-                self.dmm_rec_limits = (self.tol.low, self.tol.high, self.tol_base_unit)
+                self.dmm_rec_limits = (self.tol.low, self.tol.high, tr(self.tol_base_unit or ""))
         self.dmm_graph.set_points(self.dmm_hist)
 
     def tol_changed(self, *_):
@@ -3715,17 +3733,17 @@ class Main(QMainWindow):
         self.tol.reset()
         self.settings.setValue("dmm/tol_low", lo)
         self.settings.setValue("dmm/tol_high", hi)
-        self.tol_verdict.setText("чекаю на вимір…" if self.tol_on.isChecked() else "")
+        self.tol_verdict.setText(tr("чекаю на вимір…") if self.tol_on.isChecked() else "")
         self.tol_verdict.setStyleSheet("color:%s;" % T.MUTED)
 
     def tol_check(self, value, unit, now):
         v, base = dmm_stats.to_base(value, unit)
         if base != self.tol_base_unit:                     # інша величина - лічильники з нуля
             self.tol_base_unit = base
-            self.tol_unit.setText(base)
+            self.tol_unit.setText(tr(base))
             self.tol.reset()
         ok, beep = self.tol.check(v, now)
-        self.tol_verdict.setText("%s   поза: %d з %d" % ("✔ У ДОПУСКУ" if ok else "✘ ПОЗА ДОПУСКОМ",
+        self.tol_verdict.setText(tr("%s   поза: %d з %d") % (tr("✔ У ДОПУСКУ") if ok else tr("✘ ПОЗА ДОПУСКОМ"),
                                                         self.tol.outside, self.tol.checked))
         self.tol_verdict.setStyleSheet("color:%s;" % (T.GOOD if ok else T.BAD))
         if beep and self.tol_beep.isChecked():
@@ -3745,22 +3763,22 @@ class Main(QMainWindow):
 
     def dmm_save(self):
         if not self.dmm_rec:
-            QMessageBox.information(self, "Мультиметр", "Запис порожній - натисни «Почати запис».")
+            QMessageBox.information(self, tr("Мультиметр"), tr("Запис порожній - натисни «Почати запис»."))
             return
-        path = self.save_path("Зберегти запис мультиметра", "мультиметр-%s.csv" % time.strftime("%Y%m%d-%H%M%S"),
+        path = self.save_path(tr("Зберегти запис мультиметра"), tr("мультиметр-%s.csv") % time.strftime("%Y%m%d-%H%M%S"),
                               "CSV (*.csv)")
         if not path:
             return
         try:
             out = dmm_stats.write_log(path, self.dmm_rec, self.dmm_rec_limits)
         except OSError as e:
-            QMessageBox.warning(self, "Помилка", str(e))
+            QMessageBox.warning(self, tr("Помилка"), str(e))
             return
         extra = ""
         if out:
             n_out = sum(1 for r in self.dmm_rec if r[5] is False)
-            extra = "; поза допуском %d - окремо в %s" % (n_out, os.path.basename(out))
-        self.notify("Збережено %d вимірів: %s%s" % (len(self.dmm_rec), path, extra), saved=path)
+            extra = tr("; поза допуском %d - окремо в %s") % (n_out, os.path.basename(out))
+        self.notify(tr("Збережено %d вимірів: %s%s") % (len(self.dmm_rec), path, extra), saved=path)
 
     def on_screen(self, data):
         img = QImage(data, link.SCREEN_W, link.SCREEN_H, link.SCREEN_W * 2,
@@ -3769,16 +3787,16 @@ class Main(QMainWindow):
         self.show_screen()
         if self.worker:
             ms = self.worker.last_frame_ms
-            self.frame_lbl.setText("кадр %d мс" % ms)
-            self.status_line.set_part(self.status_line.frame, "Кадр %d мс" % ms)
-            self.status_line.set_part(self.status_line.errors, "Збоїв %d" % self.worker.total_errors,
+            self.frame_lbl.setText(tr("кадр %d мс") % ms)
+            self.status_line.set_part(self.status_line.frame, tr("Кадр %d мс") % ms)
+            self.status_line.set_part(self.status_line.errors, tr("Збоїв %d") % self.worker.total_errors,
                                       T.BAD if self.worker.total_errors else None)
 
     def take_shot(self):
         if not (self.worker and self.upstream):
             return
         self.shot_btn.setEnabled(False)
-        self.frame_lbl.setText("знімок…")
+        self.frame_lbl.setText(tr("знімок…"))
         w = self.worker
 
         def job(dev):
@@ -3803,20 +3821,20 @@ class Main(QMainWindow):
         self.shot_btn.setEnabled(True)
         if r["err"]:
             self.frame_lbl.setText("")
-            self.status_line.showMessage("Знімок не зроблено: %s" % r["err"], 8000)
+            self.status_line.showMessage(tr("Знімок не зроблено: %s") % r["err"], 8000)
             return
         img = QImage(r["path"]) if r["path"] else QImage()
         if img.isNull():
-            self.frame_lbl.setText("збережено на приладі")
+            self.frame_lbl.setText(tr("збережено на приладі"))
             self.status_line.showMessage(
-                "Прилад зберіг знімок IMG_NN.BMP на своєму диску, але програма його не бачить%s. "
-                "Відкрий диск приладу (можливо, після перепідключення USB)." %
-                ("" if r["disks"] else ": диск приладу не змонтовано"), 12000)
+                tr("Прилад зберіг знімок IMG_NN.BMP на своєму диску, але програма його не бачить%s. "
+                "Відкрий диск приладу (можливо, після перепідключення USB).") %
+                ("" if r["disks"] else tr(": диск приладу не змонтовано")), 12000)
             return
         self.last_screen = img.convertToFormat(QImage.Format.Format_RGB16)
         self.show_screen()
         self.frame_lbl.setText(os.path.basename(r["path"]))
-        self.status_line.showMessage("Знімок: %s" % r["path"], 8000)
+        self.status_line.showMessage(tr("Знімок: %s") % r["path"], 8000)
 
     def show_screen(self):
         img = getattr(self, "last_screen", None)
@@ -3829,7 +3847,7 @@ class Main(QMainWindow):
         w, h = max(int(link.SCREEN_W * k), 1), max(int(link.SCREEN_H * k), 1)
         self.screen_lbl.setPixmap(QPixmap.fromImage(img).scaled(
             w, h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation))
-        self.scale_lbl.setText("LCD 320×240 · збільшення ×%s · без згладжування" % (("%d" % k) if k >= 1 else "%.2f" % k))
+        self.scale_lbl.setText(tr("LCD 320×240 · збільшення ×%s · без згладжування") % (("%d" % k) if k >= 1 else "%.2f" % k))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -3847,7 +3865,7 @@ class Main(QMainWindow):
             long = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
         if long and name in self.LONG_KEYS:
             name += "_LONG"
-        self.set_last_key("%s (з ПК)" % name)
+        self.set_last_key(tr("%s (з ПК)") % name)
         if not self.worker:
             return
         self.worker.submit(lambda dev, n=name: dev.key(n))

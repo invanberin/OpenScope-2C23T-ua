@@ -8,6 +8,7 @@
 
 Значення форми в цьому модулі - числа 0…1 (0 = мінімум виходу, 1 = максимум).
 """
+from i18n import tr
 import math
 import os
 import random
@@ -22,29 +23,29 @@ DISK_MAX_BYTES = 64 * 1024 * 1024   # диск приладу 4-8 МіБ; біл
 
 # назва → (підпис, параметри {ключ: (підпис, мін, макс, типове)})
 PRESETS = {
-    "sine": ("Синус", {}),
-    "square": ("Меандр", {"duty": ("Заповнення, %", 1, 99, 50)}),
-    "triangle": ("Трикутник", {"sym": ("Симетрія, %", 0, 100, 50)}),
-    "saw_up": ("Пила вгору", {}),
-    "saw_down": ("Пила вниз", {}),
-    "half": ("Однопівперіодний", {}),
-    "full": ("Двопівперіодний", {}),
-    "gauss": ("Імпульс Гаусса", {"width": ("Ширина, % періоду", 1, 50, 10)}),
-    "damped": ("Згасаючий синус", {"cycles": ("Коливань", 1, 50, 8), "decay": ("Згасання", 1, 20, 5)}),
-    "sinc": ("sin(x)/x", {"lobes": ("Пелюсток", 1, 30, 8)}),
-    "steps": ("Сходинки", {"steps": ("Сходинок", 2, 32, 8)}),
-    "exp_rise": ("Експонента (заряд)", {"tau": ("Стала часу, % періоду", 2, 60, 20)}),
-    "cardio": ("Кардіограма", {}),
-    "harmonics": ("Гармоніки 1+3+5", {"count": ("Непарних гармонік", 1, 15, 3)}),
-    "am": ("АМ", {"cycles": ("Коливань несучої", 2, 100, 20), "depth": ("Глибина, %", 0, 100, 50)}),
-    "noise": ("Шум", {"seed": ("Зерно", 0, 9999, 1)}),
+    "sine": (tr("Синус"), {}),
+    "square": (tr("Меандр"), {"duty": (tr("Заповнення, %"), 1, 99, 50)}),
+    "triangle": (tr("Трикутник"), {"sym": (tr("Симетрія, %"), 0, 100, 50)}),
+    "saw_up": (tr("Пила вгору"), {}),
+    "saw_down": (tr("Пила вниз"), {}),
+    "half": (tr("Однопівперіодний"), {}),
+    "full": (tr("Двопівперіодний"), {}),
+    "gauss": (tr("Імпульс Гаусса"), {"width": (tr("Ширина, % періоду"), 1, 50, 10)}),
+    "damped": (tr("Згасаючий синус"), {"cycles": (tr("Коливань"), 1, 50, 8), "decay": (tr("Згасання"), 1, 20, 5)}),
+    "sinc": ("sin(x)/x", {"lobes": (tr("Пелюсток"), 1, 30, 8)}),
+    "steps": (tr("Сходинки"), {"steps": (tr("Сходинок"), 2, 32, 8)}),
+    "exp_rise": (tr("Експонента (заряд)"), {"tau": (tr("Стала часу, % періоду"), 2, 60, 20)}),
+    "cardio": (tr("Кардіограма"), {}),
+    "harmonics": (tr("Гармоніки 1+3+5"), {"count": (tr("Непарних гармонік"), 1, 15, 3)}),
+    "am": (tr("АМ"), {"cycles": (tr("Коливань несучої"), 2, 100, 20), "depth": (tr("Глибина, %"), 0, 100, 50)}),
+    "noise": (tr("Шум"), {"seed": (tr("Зерно"), 0, 9999, 1)}),
 }
 
 
 def preset(name, n=256, **params):
     """Форма `name` з n точок, значення 0…1."""
     if name not in PRESETS:
-        raise ValueError("невідома форма: %s" % name)
+        raise ValueError(tr("невідома форма: %s") % name)
     p = {k: v[3] for k, v in PRESETS[name][1].items()}
     p.update(params)
     t = [i / n for i in range(n)]                      # фаза 0…1 без кінцевої точки
@@ -185,7 +186,7 @@ def from_bytes(b):
 def csv_text(v):
     """Текст файлу: одне ціле 0…255 на рядок, без заголовка (рекомендація upstream)."""
     if not 1 <= len(v) <= MAX_SAMPLES:
-        raise ValueError("потрібно від 1 до %d точок, є %d" % (MAX_SAMPLES, len(v)))
+        raise ValueError(tr("потрібно від 1 до %d точок, є %d") % (MAX_SAMPLES, len(v)))
     return "".join("%d\n" % x for x in to_bytes(v))
 
 
@@ -237,27 +238,27 @@ def import_text(text):
         if nums:
             rows.append(nums)
     if not rows:
-        raise ValueError("у файлі немає чисел")
+        raise ValueError(tr("у файлі немає чисел"))
     width = max(set(len(r) for r in rows), key=lambda w: sum(1 for r in rows if len(r) == w))
     col = [float(r[-1]) for r in rows if len(r) == width]
     native = width == 1 and all(re.fullmatch(r"\d+", r[0]) and int(r[0]) <= 255 for r in rows if len(r) == 1)
     if len(col) > MAX_SAMPLES:
         col = resample(col, MAX_SAMPLES)
-        note = "точок було більше %d - перераховано" % MAX_SAMPLES
+        note = tr("точок було більше %d - перераховано") % MAX_SAMPLES
     else:
         note = ""
     if native:
-        return [x / 255 for x in col], ("формат приладу, %d точок" % len(col)) + (", " + note if note else "")
-    desc = "стовпець %d з %d, розтягнуто на 0…255" % (width, width)
+        return [x / 255 for x in col], (tr("формат приладу, %d точок") % len(col)) + (", " + note if note else "")
+    desc = tr("стовпець %d з %d, розтягнуто на 0…255") % (width, width)
     return normalize(col), desc + (", " + note if note else "")
 
 
 def check_name(name):
     """Порожній рядок, якщо ім'я годиться, інакше - що не так."""
     if not name:
-        return "введіть ім'я файлу"
+        return tr("введіть ім'я файлу")
     if not NAME_RE.match(name):
-        return "до 8 символів: латинські літери, цифри, _ або -"
+        return tr("до 8 символів: латинські літери, цифри, _ або -")
     return ""
 
 
@@ -343,7 +344,7 @@ def write_to_disk(folder, name, v):
     fname = name + ".csv"
     same = [e for e in existing if e.lower() == fname.lower()]
     if not same and len(existing) >= MAX_FILES:
-        raise ValueError("на диску вже %d файлів CSV - прилад бачить не більше %d; видаліть зайвий"
+        raise ValueError(tr("на диску вже %d файлів CSV - прилад бачить не більше %d; видаліть зайвий")
                          % (len(existing), MAX_FILES))
     path = os.path.join(folder, same[0] if same else fname)
     with open(path, "w", encoding="ascii", newline="\n") as f:

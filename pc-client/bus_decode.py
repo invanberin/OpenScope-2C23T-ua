@@ -6,6 +6,8 @@
 треба дивитися на меншій розгортці (менше часу на поділку).
 """
 
+from i18n import tr
+
 MIN_SAMPLES_PER_BIT = 3.0
 STANDARD_BAUDS = [300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600, 74880, 115200,
                   230400, 250000, 460800, 500000, 921600, 1000000, 2000000, 3000000]
@@ -74,7 +76,7 @@ def decode_uart(bits, period_ns, baud, data_bits=8, parity="N", stop_bits=1, idl
     spb = 1e9 / (baud * period_ns)
     res = {"frames": [], "spb": spb, "error": None}
     if spb < MIN_SAMPLES_PER_BIT:
-        res["error"] = "замало точок на біт (%.1f) - зменшіть час/под" % spb
+        res["error"] = tr("замало точок на біт (%.1f) - зменшіть час/под") % spb
         return res
     idle = 1 if idle_high else 0
     n = len(bits)
@@ -113,9 +115,9 @@ def decode_uart(bits, period_ns, baud, data_bits=8, parity="N", stop_bits=1, idl
         if parity != "N":
             pb = at(1 + data_bits) ^ (1 - idle)
             if (ones + pb) % 2 != (0 if parity == "E" else 1):
-                err = "парність"
+                err = tr("парність")
         if any(at(nbits + s) != idle for s in range(stop_bits)):
-            err = err or "стоп-біт"
+            err = err or tr("стоп-біт")
         res["frames"].append({"start": edge, "end": end_pos, "value": value, "error": err})
         first = False
         i = int(edge + (nbits + stop_bits - 0.5) * spb) + 1
@@ -243,7 +245,7 @@ def decode_onewire(bits, period_ns):
     us = period_ns / 1000.0
     res = {"events": [], "transactions": [], "crc": [], "dropped": 0, "error": None}
     if us <= 0 or us > 5.0:
-        res["error"] = "замало точок: потрібно ≤ 5 мкс на точку (розгортка ≤ 100 мкс/под)"
+        res["error"] = tr("замало точок: потрібно ≤ 5 мкс на точку (розгортка ≤ 100 мкс/под)")
         return res
     lows = [(s, n) for s, n, lvl in runs(bits) if lvl == 0 and s > 0]   # низький рівень, обрізаний зліва - ні
     if lows and lows[-1][0] + lows[-1][1] >= len(bits):
@@ -259,11 +261,11 @@ def decode_onewire(bits, period_ns):
             name_command(cur, ev)
         value, nbits, start = 0, 0, None
 
-    def name_command(tr, ev):
-        if len(tr) == 1:
-            ev["name"] = ONEWIRE_ROM.get(tr[0])
-        elif (len(tr) == 2 and tr[0] == 0xCC) or (len(tr) == 10 and tr[0] == 0x55):
-            ev["name"] = ONEWIRE_FUNC.get(tr[-1])
+    def name_command(seq, ev):
+        if len(seq) == 1:
+            ev["name"] = ONEWIRE_ROM.get(seq[0])
+        elif (len(seq) == 2 and seq[0] == 0xCC) or (len(seq) == 10 and seq[0] == 0x55):
+            ev["name"] = ONEWIRE_FUNC.get(seq[-1])
 
     for s, n in lows:
         dur = n * us
@@ -289,19 +291,19 @@ def decode_onewire(bits, period_ns):
         if nbits == 8:
             flush_byte(s + n)
     res["dropped"] += nbits
-    for tr in res["transactions"]:
-        if len(tr) >= 9 and tr[0] == 0x33:
-            rom = tr[1:9]
+    for seq in res["transactions"]:
+        if len(seq) >= 9 and seq[0] == 0x33:
+            rom = seq[1:9]
             res["crc"].append("ROM %s: CRC %s" % (" ".join("%02X" % b for b in rom),
-                                                   "правильний" if crc8_maxim(rom[:7]) == rom[7] else "ПОМИЛКА"))
-        for k in range(len(tr) - 9):
-            if tr[k] == 0xBE and len(tr) >= k + 10:
-                pad = tr[k + 1:k + 10]
+                                                   tr("правильний") if crc8_maxim(rom[:7]) == rom[7] else tr("ПОМИЛКА")))
+        for k in range(len(seq) - 9):
+            if seq[k] == 0xBE and len(seq) >= k + 10:
+                pad = seq[k + 1:k + 10]
                 ok = crc8_maxim(pad[:8]) == pad[8]
                 res["crc"].append("scratchpad %s: CRC %s" % (" ".join("%02X" % b for b in pad),
-                                                             "правильний" if ok else "ПОМИЛКА"))
+                                                             tr("правильний") if ok else tr("ПОМИЛКА")))
     if not res["events"]:
-        res["error"] = "низьких імпульсів не знайдено (лінія не 1-Wire або поріг не той)"
+        res["error"] = tr("низьких імпульсів не знайдено (лінія не 1-Wire або поріг не той)")
     return res
 
 
@@ -318,7 +320,7 @@ def decode_pwm(bits, period_ns):
     rs = runs(bits)
     rises = [s for s, _n, lvl in rs[1:] if lvl == 1]                    # фронти: початки високих ділянок
     if len(rises) < 2:
-        res["error"] = "менше двох фронтів у буфері - збільште розгортку (більше часу на поділку)"
+        res["error"] = tr("менше двох фронтів у буфері - збільште розгортку (більше часу на поділку)")
         return res
     high_len = {s: n for s, n, lvl in rs if lvl == 1}
     for a, b in zip(rises, rises[1:]):

@@ -8,6 +8,7 @@
 поруч із програмою (*.ttf). Інакше - найближчі системні: Cascadia Mono / Consolas / DejaVu Sans Mono
 і Segoe UI / DejaVu Sans.
 """
+from i18n import tr
 import glob
 import os
 import tempfile
@@ -273,12 +274,12 @@ def open_folder(path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
 
-def folder_button(get_path, text="Відкрити теку"):
+def folder_button(get_path, text=tr("Відкрити теку")):
     """Кнопка з іконкою теки. get_path - рядок або функція, що повертає шлях (або порожній рядок)."""
     from PyQt6.QtWidgets import QApplication, QStyle
     b = QPushButton(text)
     b.setIcon(QApplication.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
-    b.setToolTip("Відкрити теку у файловому менеджері")
+    b.setToolTip(tr("Відкрити теку у файловому менеджері"))
     b.clicked.connect(lambda: open_folder(get_path() if callable(get_path) else get_path))
     return b
 
@@ -361,7 +362,7 @@ class Tile(QFrame):
         if note:
             n = QLabel(note)
             n.setStyleSheet("color:%s; font-size:10px; font-family:'%s';" % (FAINT, MONO))
-            n.setToolTip("Пораховано програмою з буфера, а не приладом")
+            n.setToolTip(tr("Пораховано програмою з буфера, а не приладом"))
             head.addWidget(n)
         v.addLayout(head)
         row = QHBoxLayout()
@@ -407,7 +408,7 @@ def si(value, unit, digits=4):
     a = abs(value)
     if a == 0:
         return "0", unit
-    for lim, k, pre in ((1e6, 1e-6, "М"), (1e3, 1e-3, "к"), (1, 1, ""), (1e-3, 1e3, "м"), (1e-6, 1e6, "мк")):
+    for lim, k, pre in ((1e6, 1e-6, tr("М")), (1e3, 1e-3, tr("к")), (1, 1, ""), (1e-3, 1e3, tr("м")), (1e-6, 1e6, tr("мк"))):
         if a >= lim or lim == 1e-6:
             txt = "%.*g" % (digits, value * k)
             if "e" in txt:

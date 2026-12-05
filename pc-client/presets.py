@@ -12,6 +12,7 @@ level_div - на скільки поділок над нулем очікуєт�
 опинилась посередині своєї половини екрана (для постійних рівнів на зразок 12 В).
 Розумні рецепти мають "calc" і "params" - налаштування рахуються функцією з CALCS.
 """
+from i18n import tr
 import json
 import math
 import os
@@ -45,14 +46,14 @@ TB_SECONDS = [timebase_seconds(n) for n in L.TIMEBASES]
 
 
 def fmt_time_div(seconds):
-    for lim, k, unit in ((1.0, 1.0, "с"), (1e-3, 1e3, "мс"), (1e-6, 1e6, "мкс"), (0.0, 1e9, "нс")):
+    for lim, k, unit in ((1.0, 1.0, tr("с")), (1e-3, 1e3, tr("мс")), (1e-6, 1e6, tr("мкс")), (0.0, 1e9, tr("нс"))):
         if seconds >= lim:
-            return "%g %s/под" % (round(seconds * k, 3), unit)
+            return tr("%g %s/под") % (round(seconds * k, 3), unit)
     return "?"
 
 
 def fmt_volt_div(mv):
-    return ("%g В/под" % (mv / 1000.0)) if mv >= 1000 else ("%g мВ/под" % mv)
+    return (tr("%g В/под") % (mv / 1000.0)) if mv >= 1000 else (tr("%g мВ/под") % mv)
 
 
 def pick_timebase(seconds_per_div):
@@ -99,7 +100,7 @@ def to_cfg(scope):
         pos = int(round(c.get("level_div", 0) * PX_PER_DIV)) + int(c.get("pos", 0))
         lo, hi = POS_LIMITS[n - 1]
         if pos < lo or pos > hi:
-            warnings.append("CH%d: сигнал не вміщається по вертикалі - зсув обрізано" % n)
+            warnings.append(tr("CH%d: сигнал не вміщається по вертикалі - зсув обрізано") % n)
             pos = max(lo, min(hi, pos))
         on = bool(c.get("on", False))
         v += [1 if on else 0, 1 if probe == 10 else 0, idx, dc, pos]
@@ -108,21 +109,21 @@ def to_cfg(scope):
     s = chans[src - 1]
     level_raw = 128 + scope.get("level_mv", 0) / (s["vdiv_mv"] / L.COUNTS_PER_DIV)
     if not 12 <= level_raw <= 243:
-        warnings.append("рівень тригера поза межами екрана - обрізано")
+        warnings.append(tr("рівень тригера поза межами екрана - обрізано"))
     v[4] = int(round(max(12, min(243, level_raw))))
     if not s["on"]:
         v[6 + (src - 1) * 5] = 1                         # джерело тригера має бути увімкнене
-    parts = ["розгортка " + fmt_time_div(TB_SECONDS[tb]), "тригер %s по CH%d (%s, %+g мВ)" % (
-        L.TRIGGER_MODES[trig], src, "спад" if edge else "фронт", round(scope.get("level_mv", 0)))]
+    parts = [tr("розгортка ") + fmt_time_div(TB_SECONDS[tb]), tr("тригер %s по CH%d (%s, %+g мВ)") % (
+        L.TRIGGER_MODES[trig], src, tr("спад") if edge else tr("фронт"), round(scope.get("level_mv", 0)))]
     for n, c in enumerate(chans, 1):
         if c["on"]:
             parts.append("CH%d %s %s%s" % (n, fmt_volt_div(c["vdiv_mv"]), "DC" if c["dc"] else "AC",
-                                           ", щуп x10" if c["probe"] == 10 else ""))
+                                           tr(", щуп x10") if c["probe"] == 10 else ""))
         else:
-            parts.append("CH%d вимк." % n)
+            parts.append(tr("CH%d вимк.") % n)
     sample_ns = TB_SECONDS[tb] / SAMPLES_PER_DIV * 1e9
     if sample_ns < FASTEST_SAMPLE_NS:
-        warnings.append("розгортка швидша за 50 МВ/с - на екрані менше точок")
+        warnings.append(tr("розгортка швидша за 50 МВ/с - на екрані менше точок"))
     return v, "; ".join(parts), warnings
 
 
@@ -165,14 +166,14 @@ def calc_ripple(p):
              "ch2": {"on": True, "probe": probe, "vdiv_mv": v2, "coupling": "DC",
                      "level_div": vout * 1000 / v2}}
     checks = [{"ch": 1, "what": "vpp", "max": ripple_mv / 1000.0,
-               "text": "пульсації (від піку до піку)"},
+               "text": tr("пульсації (від піку до піку)")},
               {"ch": 2, "what": "mean", "near": vout, "tol_pct": p.get("tol_pct", 5),
-               "text": "рівень напруги"}]
+               "text": tr("рівень напруги")}]
     notes = []
     if probe == 10:
-        notes.append("Напруга понад %g В - щупи в положення x10 (і на щупі, і в налаштуваннях)." % SAFE_X1_VOLTS)
+        notes.append(tr("Напруга понад %g В - щупи в положення x10 (і на щупі, і в налаштуваннях).") % SAFE_X1_VOLTS)
     if fsw > 0 and TB_SECONDS[L.TIMEBASES.index(tb)] / SAMPLES_PER_DIV > 0.2 / fsw:
-        notes.append("Частота перемикання близька до межі приладу (50 МВ/с) - форма пульсацій приблизна.")
+        notes.append(tr("Частота перемикання близька до межі приладу (50 МВ/с) - форма пульсацій приблизна."))
     return scope, checks, notes
 
 
@@ -185,8 +186,8 @@ def calc_switch_node(p):
     scope = {"timebase": tb, "trigger": "AUTO", "source": 1, "edge": "rise", "level_mv": vin * 500,
              "ch1": {"on": True, "probe": probe, "vdiv_mv": vd, "coupling": "DC", "level_div": vin * 500 / vd},
              "ch2": {"on": False}}
-    checks = [{"ch": 1, "what": "freq", "near": fsw, "tol_pct": 20, "text": "частота перемикання"}]
-    return scope, checks, ["Короткий провід землі щупа (пружинка) - інакше дзвін на фронтах буде від щупа."]
+    checks = [{"ch": 1, "what": "freq", "near": fsw, "tol_pct": 20, "text": tr("частота перемикання")}]
+    return scope, checks, [tr("Короткий провід землі щупа (пружинка) - інакше дзвін на фронтах буде від щупа.")]
 
 
 def calc_logic(p):
@@ -199,18 +200,18 @@ def calc_logic(p):
     if kind == "uart":
         bit = 1.0 / p["baud"]
         span, trig, edge = 11 * bit, "NORMAL", "fall"   # стартовий біт - спад
-        checks = [{"ch": 1, "what": "vpp", "near": vcc, "tol_pct": 20, "text": "розмах логіки"}]
+        checks = [{"ch": 1, "what": "vpp", "near": vcc, "tol_pct": 20, "text": tr("розмах логіки")}]
     elif kind in ("i2c", "spi"):
         clk = p["clk_khz"] * 1e3
         span, trig, edge = 10.0 / clk, "NORMAL", "fall"
         checks = [{"ch": 2 if kind == "i2c" else 1, "what": "vpp", "near": vcc, "tol_pct": 20,
-                   "text": "розмах тактового сигналу"}]
+                   "text": tr("розмах тактового сигналу")}]
     else:
         f = p["freq_khz"] * 1e3
         span, trig, edge = 3.0 / f, "AUTO", "rise"
-        checks = [{"ch": 1, "what": "freq", "near": f, "tol_pct": 5, "text": "частота"},
-                  {"ch": 1, "what": "vpp", "near": vcc, "tol_pct": 20, "text": "розмах"},
-                  {"ch": 1, "what": "overshoot", "max": 20.0, "text": "викид фронту (дзвін)"}]
+        checks = [{"ch": 1, "what": "freq", "near": f, "tol_pct": 5, "text": tr("частота")},
+                  {"ch": 1, "what": "vpp", "near": vcc, "tol_pct": 20, "text": tr("розмах")},
+                  {"ch": 1, "what": "overshoot", "max": 20.0, "text": tr("викид фронту (дзвін)")}]
     tb = L.TIMEBASES[pick_timebase(span / DIVS_X)]
     lvl = vcc * 500
     ch = {"on": True, "probe": probe, "vdiv_mv": vd, "coupling": "DC", "level_div": vcc * 500 / vd}
@@ -218,11 +219,11 @@ def calc_logic(p):
              "ch1": dict(ch), "ch2": dict(ch) if two else {"on": False}}
     notes = []
     if kind == "uart":
-        notes.append("На екрані ~1 байт; увесь буфер (2048 точок) вміщує ~%d байтів - «Показати весь буфер» "
-                     "або експорт у PulseView для декодування." % max(1, int(2048 / SAMPLES_PER_DIV * TB_SECONDS[
+        notes.append(tr("На екрані ~1 байт; увесь буфер (2048 точок) вміщує ~%d байтів - «Показати весь буфер» "
+                     "або експорт у PulseView для декодування.") % max(1, int(2048 / SAMPLES_PER_DIV * TB_SECONDS[
                          L.TIMEBASES.index(tb)] / (10 * bit))))
     if TB_SECONDS[L.TIMEBASES.index(tb)] / SAMPLES_PER_DIV > span / 40:
-        notes.append("Швидкість близька до межі приладу - на біт припадає мало точок.")
+        notes.append(tr("Швидкість близька до межі приладу - на біт припадає мало точок."))
     return scope, checks, notes
 
 
@@ -236,7 +237,7 @@ def calc_rc(p):
     scope = {"timebase": tb, "trigger": "SINGLE", "source": 1, "edge": "rise", "level_mv": v * 100,
              "ch1": {"on": True, "probe": probe, "vdiv_mv": vd, "coupling": "DC", "level_div": v * 500 / vd},
              "ch2": {"on": False}}
-    return scope, [], ["Натисніть «Старт / Стоп» перед подачею напруги - запис почнеться на фронті."]
+    return scope, [], [tr("Натисніть «Старт / Стоп» перед подачею напруги - запис почнеться на фронті.")]
 
 
 CALCS = {"ripple": calc_ripple, "switch_node": calc_switch_node, "logic": calc_logic, "rc": calc_rc}
@@ -259,8 +260,8 @@ def build(recipe, params=None):
 # ------------------------------------------------------------- перевірка результату
 # що можна перевіряти в "what" і в чому: В, Гц, с, %. Канал "ch": 1, 2 або 3 - траса M (математика, лише
 # vpp / mean / rms). period..acrms рахуються з усього буфера (scope_math.pulse).
-WHATS = {"vpp": "В", "mean": "В", "rms": "В", "min": "В", "max": "В", "freq": "Гц", "period": "с", "duty": "%",
-         "width_pos": "с", "width_neg": "с", "rise": "с", "fall": "с", "overshoot": "%", "acrms": "В"}
+WHATS = {"vpp": tr("В"), "mean": tr("В"), "rms": tr("В"), "min": tr("В"), "max": tr("В"), "freq": tr("Гц"), "period": tr("с"), "duty": "%",
+         "width_pos": tr("с"), "width_neg": tr("с"), "rise": tr("с"), "fall": tr("с"), "overshoot": "%", "acrms": tr("В")}
 
 
 def ch_name(ch):
@@ -276,7 +277,7 @@ def evaluate(checks, meas):
         val = m.get(c["what"]) if m else None
         name = ch_name(c["ch"])
         if val is None:
-            out.append((None, "%s: %s - немає даних" % (name, c["text"])))
+            out.append((None, tr("%s: %s - немає даних") % (name, c["text"])))
             continue
         shown = fmt_value(val, c["what"])
         if "max" in c or "min" in c:
@@ -284,34 +285,34 @@ def evaluate(checks, meas):
             ok = (lo is None or val >= lo) and (hi is None or val <= hi)
             lim = " ... ".join(fmt_value(x, c["what"]) if x is not None else "" for x in (lo, hi)) \
                 if lo is not None and hi is not None else fmt_value(hi if hi is not None else lo, c["what"])
-            why = "у нормі" if ok else ("БІЛЬШЕ за межу" if hi is not None and val > hi else "МЕНШЕ за межу")
-            out.append((ok, "%s %s: %s (межа %s) - %s" % (name, c["text"], shown, lim, why)))
+            why = tr("у нормі") if ok else (tr("БІЛЬШЕ за межу") if hi is not None and val > hi else tr("МЕНШЕ за межу"))
+            out.append((ok, tr("%s %s: %s (межа %s) - %s") % (name, c["text"], shown, lim, why)))
         elif "near" in c:
             tol = abs(c["near"]) * c.get("tol_pct", 5) / 100.0
             ok = abs(val - c["near"]) <= tol
-            out.append((ok, "%s %s: %s (очікується %s ±%g %%) - %s" % (
+            out.append((ok, tr("%s %s: %s (очікується %s ±%g %%) - %s") % (
                 name, c["text"], shown, fmt_value(c["near"], c["what"]), c.get("tol_pct", 5),
-                "так" if ok else "НЕ збігається")))
+                tr("так") if ok else tr("НЕ збігається"))))
     return out
 
 
 def fmt_value(v, what):
-    unit = WHATS.get(what, "В")
+    unit = WHATS.get(what, tr("В"))
     if unit == "%":
         return "%.1f %%" % v
-    if unit == "с":
+    if unit == tr("с"):
         a = abs(v)
-        for lim, k, u in ((1, 1, "с"), (1e-3, 1e3, "мс"), (1e-6, 1e6, "мкс"), (0, 1e9, "нс")):
+        for lim, k, u in ((1, 1, tr("с")), (1e-3, 1e3, tr("мс")), (1e-6, 1e6, tr("мкс")), (0, 1e9, tr("нс"))):
             if a >= lim:
                 return "%.3g %s" % (v * k, u)
     if what == "freq":
         if v <= 0:
             return "---"
-        for lim, k, unit in ((1e6, 1e-6, "МГц"), (1e3, 1e-3, "кГц"), (0, 1, "Гц")):
+        for lim, k, unit in ((1e6, 1e-6, tr("МГц")), (1e3, 1e-3, tr("кГц")), (0, 1, tr("Гц"))):
             if v >= lim:
                 return "%.4g %s" % (v * k, unit)
     a = abs(v)
-    return ("%.3g В" % v) if a >= 1 else ("%.3g мВ" % (v * 1000))
+    return (tr("%.3g В") % v) if a >= 1 else (tr("%.3g мВ") % (v * 1000))
 
 
 # ------------------------------------------------------------------- завантаження
