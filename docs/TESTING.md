@@ -18,7 +18,7 @@ Statuses: **verified**, **partial**, **failure**, **not tested**. State as of 20
 | Zero calibration via `CAL:ZERO` | `tests/scope_measurements.c`: start codes, before/after, noise, cancel | passes |
 | HW4.0 build | `tools/build_hw4.sh` | 235,062 B, fits |
 | Older boards (&lt;HW4.0) build | same build with the `release-lt-hw4` layout | 223,823 of 229,376 B (97.6 %); not tested on a device and not published |
-| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (upstream firmware simulator), `test_dmm_stats.py` | pass |
+| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (upstream firmware simulator), `test_dmm_stats.py`, `test_bode.py`, `test_i18n.py` (translation completeness) | pass |
 | Client look | window screenshots with the simulator and synthetic frames (UART 115200, I2C 100 kHz, SPI) | checked by eye |
 
 Running the host tests (Linux, no clang):
@@ -27,7 +27,7 @@ Running the host tests (Linux, no clang):
 pip install ziglang==0.13.0
 make -k test CLANG="python3 -m ziglang cc" \
   HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
-cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream test_dmm_stats; do python3 $t.py; done
+cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream test_dmm_stats test_bode test_i18n; do python3 $t.py; done
 ```
 
 `-UNDEBUG` is needed: `zig cc -O2` defines `NDEBUG` by itself, which removes the tests' `assert`s.
@@ -92,6 +92,12 @@ The prompts are in Ukrainian.
 | P15 | Device generator → CH1 (square 1 kHz, duty 25 %), CH2 a sine; "Measurements+"; math CH1 − CH2; XY | period 1 ms, duty ≈25 %, edges shown with "<" on a slow timebase; trace M matches the channel difference; XY draws a figure from both channels | not tested |
 | P16 | Multimeter DC V on a steady voltage; "Tolerance" with limits around it, "Sound"; move the voltage outside | small σ; "✔ IN TOLERANCE", then "✘ OUT OF TOLERANCE" and a PC sound; switching between mV and V ranges does not break the check | not tested |
 | P17 | Upstream firmware, USB DISK+COM, Screen and keys tab → "Screenshot" | IMG_NN.BMP appears on the device's disk and the client shows it; if it cannot see it, it says where to look | not tested |
+| P18 | Frequency response: RC filter 1 kΩ + 100 nF; generator → R and CH1, the R-C node → CH2; Generator → "Frequency response (Bode plot)…", 100 Hz…20 kHz | ~0 dB at low frequencies; −3 dB near 1.59 kHz (±15 %), phase there ≈ −45°; afterwards the generator is off and the scope settings are restored | not tested |
+| P19 | "PWM / servo" decoder: the device's generator, square 1 kHz 25 % → CH1 | frequency 1 kHz, duty ≈25 %; with a 50 Hz servo tester - angle near 90° at 1.5 ms | not tested |
+| P20 | 1-Wire decoder: DS18B20 (4.7 kΩ pull-up) → CH1, an Arduino reads the temperature; timebase ≤ 100 µs/div | "RESET", "PRESENCE", bytes CC 44 / CC BE; scratchpad CRC "correct" | not tested |
+| P21 | "References" → store a frame as R1, change the signal and timebase; "voltage M" cursors with math; cursors in XY | R1 lines up with the live signal in time; the M cursor readout uses the M scale; in XY the cursors read CH1 and CH2 voltage | not tested |
+| P22 | Multimeter: "Tolerance" on, record ~30 s, go out of limits, save the CSV | the CSV has an in_tolerance column (1/0), next to it "…-out-of-tolerance.csv" with only the out-of-limit readings | not tested |
+| P23 | Window footer → language English, restart; go through the tabs | English interface; labels fit their buttons (except recipe texts - still Ukrainian) | not tested |
 
 ## 3. Known limits
 

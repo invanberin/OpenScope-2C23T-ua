@@ -10,7 +10,7 @@ import shutil
 import sys
 
 APP_NAME = "2C23T-Control"                             # назва програми для ПК і її файлів
-APP_VERSION = "0.10.0"                                   # власна версія програми (тег pc-v<версія>), не залежить від прошивки
+APP_VERSION = "0.11.0"                                   # власна версія програми (тег pc-v<версія>), не залежить від прошивки
 FROZEN = bool(getattr(sys, "frozen", False))
 SRC_DIR = os.path.dirname(os.path.abspath(__file__))
 RES_DIR = getattr(sys, "_MEIPASS", SRC_DIR)            # лише читання

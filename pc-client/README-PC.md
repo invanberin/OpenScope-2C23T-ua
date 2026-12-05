@@ -2,7 +2,7 @@
 
 Українською: [README-PC.uk.md](README-PC.uk.md).
 
-Version **0.10.0**. The client has its own version numbers, unrelated to firmware versions. The early builds
+Version **0.11.0**. Interface in English or Ukrainian (language switch in the window footer). The client has its own version numbers, unrelated to firmware versions. The early builds
 `pc-v2026.12.4` and `pc-v2026.12.5` are the same program under its old name, OpenScope-USB-PC.
 
 Desktop client for the **FNIRSI 2C23T HW V0.4** running firmware from the
@@ -17,13 +17,18 @@ buffer, trigger and channel settings, recipes, live mirror, log or calibration. 
 
 ## Features
 
-- **Scope**: the full 2048-point buffer, time and voltage cursors, spectrum (FFT, windows, averaging),
-  UART / I2C / SPI decoders, CSV, PNG and PulseView `.sr` export; extra measurements from the whole buffer
-  (period, duty cycle, 10–90 % rise and fall, overshoot, AC RMS), channel math (CH1 ± CH2, CH1 × CH2) and XY.
-- **Measurement recipes**: ready-made scope setups for common tasks.
-- **Multimeter**: reading, graph, CSV logging; min / max / mean / σ; tolerance check with a PC sound.
+- **Scope**: the full 2048-point buffer, time and voltage cursors (also on the math trace M and in XY mode),
+  spectrum (FFT, windows, averaging), UART / I2C / SPI / 1-Wire / PWM and servo decoders, CSV, PNG and PulseView
+  `.sr` export; extra measurements from the whole buffer (period, duty cycle, 10–90 % rise and fall, overshoot,
+  AC RMS), channel math (CH1 ± CH2, CH1 × CH2) and XY; **reference traces** R1 and R2 for "before / after"
+  comparisons. The CSV also holds the M trace and all measurements (as comment lines at the top).
+- **Measurement recipes**: ready-made scope setups for common tasks, with an automatic check of the result.
+- **Multimeter**: reading, graph, CSV logging; min / max / mean / σ; tolerance check with a PC sound; the
+  recording gets an "in tolerance" column and a separate file with only the out-of-limit readings.
 - **Generator**: waveform, frequency, amplitude, duty cycle; **arbitrary waveform editor** (draw with the
-  mouse, ready-made shapes, write the CSV to the device's disk).
+  mouse, ready-made shapes, write the CSV to the device's disk); **frequency response (Bode plot)**: the
+  generator steps the frequency, CH1 is the circuit input, CH2 the output; gain and phase plot, the −3 dB point,
+  CSV and PNG.
 - **Screen and keys**: mirror of the device's screen, virtual keys, PNG snapshot; with upstream firmware a
   single screenshot via its `SHOT` command (the device saves `IMG_NN.BMP` to its disk, needs DISK+COM).
 - **Log**: device events (keys, modes, USB, calibration).
@@ -32,7 +37,8 @@ buffer, trigger and channel settings, recipes, live mirror, log or calibration. 
 
 The main tabs (scope, multimeter, generator, mirror, log) worked with firmware u10–u16. **Not tested on a
 device**: use with u2.0, cursors, spectrum, decoders, the arbitrary waveform editor, these packaged builds, the limited mode with upstream firmware, the extra
-measurements, channel math and XY, the multimeter tolerance check, the `SHOT` screenshot.
+measurements, channel math and XY, the multimeter tolerance check, the `SHOT` screenshot, and everything new in 0.11.0: reference traces,
+M and XY cursors, 1-Wire and PWM decoders, frequency response, tolerance in the CSV log, the English interface.
 Please report what you find:
 [how to report](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md#how-to-report).
 
@@ -69,9 +75,23 @@ Windows the second one will not connect, on Linux the replies get mixed up. Clos
 
 ## Where files go
 
-Logs (`журнали/`), your own recipes (`presets/`) and `openscope_link.log` go next to the program file. If that
+Logs (`журнали/`), your own recipes (`presets/`), reference traces (`опорні/R1.csv`, `R2.csv`) and `openscope_link.log` go next to the program file. If that
 folder is not writable: `%LOCALAPPDATA%\2C23T-Control` (Windows) or `~/.local/share/2C23T-Control`
 (Linux). Window settings are stored where the OS keeps them (Windows registry, `~/.config/OpenScope` on Linux).
+
+## Interface language
+
+The switch is at the right end of the window footer and applies after a restart. If no language was chosen yet,
+the client uses Ukrainian when the system is Ukrainian (or if you used an earlier version), otherwise English.
+The environment variable `OPENSCOPE_LANG=uk` or `en` overrides the setting. Recipe library texts are Ukrainian
+only for now. The scripts (`autotest.py`, `test_session.py`) are in Ukrainian.
+
+## Recipe checks
+
+Your own recipe (`presets/*.json`) can have `"checks"`: `{"ch": 1, "what": "duty", "near": 50, "tol_pct": 10,
+"text": "duty cycle"}`. `ch` is 1, 2 or 3 (the M trace); the limit is `"max"`, `"min"` or `"near"` + `"tol_pct"`.
+`what`: `vpp`, `mean`, `rms`, `min`, `max` (V), `freq` (Hz), `period`, `width_pos`, `width_neg`, `rise`, `fall`
+(s), `duty`, `overshoot` (%), `acrms` (V). For the M trace only `vpp`, `mean`, `rms`.
 
 ## Scripts
 

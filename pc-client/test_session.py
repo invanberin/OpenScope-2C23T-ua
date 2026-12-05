@@ -7,7 +7,7 @@
 можна пропустити («п»), сесію - перервати («в») і продовжити пізніше: стан зберігається, і наступний
 запуск пропонує продовжити з того місця (зручно, коли між кроками треба перепрошити прилад).
 
-Результат - тека журнали/перевірка-<дата-час>/: звіт.md (таблиця У1-У11, П1-П17 для GitHub), журнал
+Результат - тека журнали/перевірка-<дата-час>/: звіт.md (таблиця У1-У11, П1-П19 для GitHub), журнал
 сесії, знімки екрана, кадри осцилографа в CSV, звіти автотесту, і архів .zip усього цього - його можна
 просто прикріпити до issue: https://github.com/invanberin/OpenScope-2C23T-ua/issues
 
@@ -679,6 +679,67 @@ def s_arb():
     freq = 1e9 / per["period_ns"] if per and per["period_ns"] else 0
     S.result("П12", "ТАК" if best >= 0.9 and abs(freq - 100) <= 3 else "НІ",
              "частота %.1f Гц (чекаю 100), подібність форми до CARDIO %.2f (чекаю ≥ 0,9)" % (freq, best))
+
+
+@step("П18", "АЧХ (діаграма Боде) RC-фільтра: зріз і фаза", ("u2.0", "u17"), "резистор 1 кОм, конденсатор 100 нФ, два щупи")
+def s_bode():
+    import bode
+    import bode_window
+    fork()
+    ask("Зберіть RC-фільтр: вихід генератора → резистор 1 кОм → точка «вихід» → конденсатор 100 нФ → земля.\n"
+        "Щуп CH1 (x1) - на вихід генератора, щуп CH2 (x1) - на точку «вихід», земля щупів - на землю.\n"
+        "Розрахунковий зріз 1/(2π·R·C) ≈ 1,59 кГц. Вимірювання ~1 хв. Потім Enter.")
+    events = []
+
+    class Sink:
+        class bode:
+            emit = staticmethod(events.append)
+
+    class Ctl:
+        cancel = False
+
+    fs = bode.frequencies(100, 20000, 5)
+    bode_window.BodeWindow.job(Ctl, DEV.d, Sink, fs, 2.0)
+    pts = [e["point"] for e in events if e.get("point")]
+    bode.save_csv(S.path("АЧХ-RC.csv"), pts, "RC 1 kOhm / 100 nF")
+    errs = [e.get("error") or e.get("why") for e in events if e.get("error") or e.get("skip")]
+    fc = bode.corner(pts)
+    low = pts[0]["gain_db"] if pts and pts[0]["gain_db"] is not None else None
+    near = min(pts, key=lambda q: abs(q["freq"] - 1592)) if pts else None
+    ok = (fc is not None and abs(fc - 1592) / 1592 <= 0.15 and low is not None and abs(low) <= 0.7
+          and near and near["phase_deg"] is not None and abs(near["phase_deg"] + 45) <= 12)
+    S.result("П18", "ТАК" if ok else "НІ",
+             "%d точок; на 100 Гц %s дБ (чекаю 0 ± 0,7); −3 дБ на %s (чекаю 1,59 кГц ± 15 %%); фаза біля 1,6 кГц %s° "
+             "(чекаю −45 ± 12); помилки: %s; CSV: АЧХ-RC.csv" % (
+                 len(pts), ("%.2f" % low) if low is not None else "-", ("%.0f Гц" % fc) if fc else "не знайдено",
+                 ("%.1f" % near["phase_deg"]) if near and near["phase_deg"] is not None else "-",
+                 "; ".join(sorted(set(errs))) or "немає"))
+
+
+@step("П19", "Декодер ШІМ: прямокутник генератора 1 кГц 25 %", ("u2.0", "u17"), "один щуп")
+def s_pwm():
+    d = fork()
+    if "П15" not in S.state["results"] and "П7" not in S.state["results"]:
+        ask("Щуп CH1 (x1) - на вихід генератора приладу, земля - на землю генератора. Потім Enter.")
+    waves = {n.upper(): i for i, n in d.gen_waves()}
+    go("gen")
+    d.set_gen(True, waves["RECT"], 1000, 25, 2.0)
+    time.sleep(0.5)
+    go("scope")
+    scope_cfg(tb=tb_index("500US"), vdiv1=5, dc1=1, level=128 + 13)     # 20 мкс/відлік: кадр 41 мс
+    a = capture(1.5)
+    save_frame("шім-1кГц-25", a)
+    go("gen")
+    d.set_gen(False, waves["RECT"], 1000, 50, 2.0)
+    bits, _thr = BD.digitize(a["channels"][0]["volts"])
+    r = BD.decode_pwm(bits, a["period_ns"]) if bits else {"error": "немає сигналу на CH1"}
+    if r.get("error"):
+        S.result("П19", "НІ", r["error"])
+        return
+    f, duty = r["freq"][0], r["duty"][0]
+    ok = abs(f - 1000) <= 20 and abs(duty - 25) <= 3
+    S.result("П19", "ТАК" if ok else "НІ", "періодів %d, частота %.1f Гц (чекаю 1000 ± 20), шпаруватість %.1f %% "
+             "(чекаю 25 ± 3)" % (len(r["pulses"]), f, duty))
 
 
 @step("П8", "Декодер UART: перехідник USB-UART → CH1", ("u2.0", "u17"), "USB-UART перехідник 3,3/5 В")
