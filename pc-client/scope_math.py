@@ -400,3 +400,24 @@ def pulse(volts, period_ns, min_span=0.0):
             out[key + "_lim"] = t < 2.0
             out[key + "_ns"] = max(t, 2.0) * period_ns if t < 2.0 else t * period_ns
     return out
+
+
+# ------------------------------------------------------------------ опорні осцилограми
+def frame_window(d, start=0, count=None):
+    """(час першої точки, тривалість) вікна кадру в секундах, t = 0 у точці тригера."""
+    per = d["period_ns"] * 1e-9
+    n = count if count is not None else d["count"]
+    return (start - (d.get("trig") or 0)) * per, max(n - 1, 1) * per
+
+
+def ref_trace(ref, ch, t0, span):
+    """Точки каналу ch опорного кадру, що потрапляють у вікно [t0, t0 + span] секунд (t = 0 - тригер):
+    [(x від 0 до 1, вольти)]. Так опорний кадр лягає на живий за часом, навіть з іншою розгорткою."""
+    c = ref["channels"][ch]
+    if not c["enabled"] or not c["volts"] or span <= 0:
+        return []
+    per = ref["period_ns"] * 1e-9
+    trig = ref.get("trig") or 0
+    k0 = max(0, int(math.floor(t0 / per + trig)))
+    k1 = min(len(c["volts"]) - 1, int(math.ceil((t0 + span) / per + trig)))
+    return [(((k - trig) * per - t0) / span, c["volts"][k]) for k in range(k0, k1 + 1)]

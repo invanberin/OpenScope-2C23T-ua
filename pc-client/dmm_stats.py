@@ -4,6 +4,7 @@
 і кожен вимір спершу переводиться в них. Перевіряється test_dmm_stats.py.
 """
 import math
+import os
 
 # одиниці приладу (src/dmm.c пише їх великими літерами: MV - мілівольти, MOHM - мегаоми, MA - міліампери,
 # MF - мілліфаради) → (множник, основна одиниця)
@@ -81,3 +82,42 @@ class Tolerance:
                 self.last_beep = now
         self.last_ok = ok
         return ok, beep
+
+
+def out_of_tolerance_path(path):
+    """мультиметр-1.csv -> мультиметр-1-поза-допуском.csv"""
+    root, ext = os.path.splitext(path)
+    return root + "-поза-допуском" + (ext or ".csv")
+
+
+def write_log(path, rows, limits=None):
+    """Запис мультиметра в CSV. rows: (дата-час, секунди, значення-текст, одиниця, режим, у_допуску), де
+    у_допуску - True / False / None (допуск вимкнено або показ не число: OL тощо).
+    limits: (нижня, верхня, основна одиниця) - якщо допуск був увімкнений хоч для одного рядка, поруч пишеться
+    ще файл лише з виходами за межі. Повертає шлях цього другого файлу або None."""
+    used = any(r[5] is not None for r in rows)
+    head = "datetime,time_s,value,unit,mode" + (",in_tolerance" if used else "") + "\n"
+
+    def line(r):
+        tail = (",%s" % {True: "1", False: "0", None: ""}[r[5]]) if used else ""
+        return "%s,%.3f,%s,%s,%s%s\n" % (r[0], r[1], r[2], r[3], r[4], tail)
+
+    def comment(f):
+        if used and limits:
+            f.write("# tolerance %.6g ... %.6g %s; in_tolerance: 1 - yes, 0 - no, empty - not checked\n" % limits)
+
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        comment(f)
+        f.write(head)
+        for r in rows:
+            f.write(line(r))
+    if not used:
+        return None
+    out = out_of_tolerance_path(path)
+    with open(out, "w", encoding="utf-8", newline="") as f:
+        comment(f)
+        f.write(head)
+        for r in rows:
+            if r[5] is False:
+                f.write(line(r))
+    return out

@@ -27,4 +27,21 @@ assert tol.check(4.0, 2.4) == (False, True)          # новий вихід - �
 assert tol.outside == 4 and tol.checked == 6
 v, _ = D.to_base(4800.0, "MV")                         # прилад перемкнув межу: 4800 мВ = 4,8 В
 assert tol.check(v, 3.0)[0]
+
+import os
+import tempfile
+tmp = tempfile.mkdtemp()
+rows = [("2026-12-05 10:00:00", 0.0, "5.01", "V", "DCV", True), ("2026-12-05 10:00:01", 0.1, "5.40", "V", "DCV", False),
+        ("2026-12-05 10:00:02", 0.2, "OL", "V", "DCV", None)]
+path = os.path.join(tmp, "m.csv")
+out = D.write_log(path, rows, (4.75, 5.25, "В"))
+assert out == os.path.join(tmp, "m-поза-допуском.csv")
+lines = open(path, encoding="utf-8").read().splitlines()
+assert lines[0].startswith("# tolerance 4.75 ... 5.25") and lines[1].endswith(",in_tolerance")
+assert lines[2].endswith(",1") and lines[3].endswith(",0") and lines[4].endswith("DCV,")
+only = open(out, encoding="utf-8").read().splitlines()
+assert len(only) == 3 and "5.40" in only[2]
+plain = os.path.join(tmp, "p.csv")
+assert D.write_log(plain, [r[:5] + (None,) for r in rows]) is None
+assert open(plain, encoding="utf-8").readline() == "datetime,time_s,value,unit,mode\n"
 print("dmm stats test OK")

@@ -422,18 +422,65 @@ def describe_log(kind, data):
     return "тип %d, дані 0x%06X" % (kind, data)
 
 
-def save_csv(path, d):
-    """One capture (scope() or scope_all() dict) as CSV: time in seconds, volts per channel."""
+def save_csv(path, d, extra_cols=(), notes=()):
+    """One capture (scope() or scope_all() dict) as CSV: time in seconds, volts per channel.
+    extra_cols: [(column name, values)] added after the channels (e.g. the math trace);
+    notes: extra '# ...' comment lines (e.g. measurements)."""
     period = d["period_ns"] * 1e-9
-    t0 = -d.get("trig", 0) * period
+    t0 = -(d.get("trig") or 0) * period
     chans = [(i, c) for i, c in enumerate(d["channels"]) if c["enabled"] and c["volts"]]
+    extra = [(name, vals) for name, vals in extra_cols if len(vals) >= d["count"]]
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write("# OpenScope 2C23T, %d samples, %g s/sample, t=0 at trigger\n" % (d["count"], period))
         for i, c in chans:
             f.write("# CH%d: %g V/div, %s\n" % (i + 1, c["vdiv_mv"] / 1000.0, "DC" if c["dc"] else "AC"))
-        f.write("time_s" + "".join(",CH%d_V" % (i + 1) for i, _ in chans) + "\n")
+        for line in notes:
+            f.write("# %s\n" % line)
+        f.write("time_s" + "".join(",CH%d_V" % (i + 1) for i, _ in chans) + "".join("," + n for n, _ in extra) + "\n")
         for k in range(d["count"]):
-            f.write("%.9g" % (t0 + k * period) + "".join(",%.5g" % c["volts"][k] for _, c in chans) + "\n")
+            f.write("%.9g" % (t0 + k * period) + "".join(",%.5g" % c["volts"][k] for _, c in chans)
+                    + "".join(",%.5g" % v[k] for _, v in extra) + "\n")
+
+
+def load_csv(path):
+    """A CSV written by save_csv (or any 'time_s,CH1_V[,CH2_V]' table) back as a capture dict with the
+    keys the client draws: valid, count, period_ns, trig, channels[{enabled, vdiv_mv, dc, volts}]."""
+    vdiv, dc, rows, cols = {}, {}, [], None
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith("#"):
+                p = line[1:].strip().split(":")
+                if len(p) == 2 and p[0] in ("CH1", "CH2"):
+                    try:
+                        vdiv[p[0]] = float(p[1].split()[0]) * 1000.0
+                        dc[p[0]] = "AC" not in p[1]
+                    except (ValueError, IndexError):
+                        pass
+                continue
+            if cols is None:
+                cols = [c.strip() for c in line.split(",")]
+                continue
+            rows.append([float(x) for x in line.split(",")])
+    if not cols or len(rows) < 2 or cols[0] != "time_s":
+        raise ValueError("not an OpenScope CSV (needs a 'time_s' column and at least 2 rows)")
+    period_ns = (rows[1][0] - rows[0][0]) * 1e9
+    trig = min(range(len(rows)), key=lambda k: abs(rows[k][0]))
+    chans = []
+    for name in ("CH1", "CH2"):
+        col = name + "_V"
+        if col in cols:
+            j = cols.index(col)
+            v = [r[j] for r in rows]
+            span = max(v) - min(v)
+            vd = vdiv.get(name) or max(VDIV_BASE_MV[0], span * 1000 / 6)
+            chans.append({"enabled": True, "vdiv_mv": int(round(vd)), "dc": dc.get(name, True), "volts": v})
+        else:
+            chans.append({"enabled": False, "vdiv_mv": 0, "dc": True, "volts": []})
+    return {"valid": True, "count": len(rows), "period_ns": period_ns, "trig": trig, "full": True,
+            "view_start": 0, "view_count": len(rows), "channels": chans}
 
 
 def save_sigrok(path, d):

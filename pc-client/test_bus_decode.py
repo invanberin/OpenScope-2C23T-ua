@@ -136,4 +136,43 @@ r = B.decode_spi(clk[20 + 3 * 8:], dat[20 + 3 * 8:])    # перше слово 
 assert [w["value"] for w in r["words"]] == [0x3C] and r["dropped"] == 5, r
 assert B.decode_spi([0, 1, 0], [0, 0, 0])["words"] == []
 assert B.ascii_char(65) == "A" and B.ascii_char(10) is None
+
+# 1-Wire: 1 мкс на точку; скидання 500 мкс, присутність, SKIP ROM (CC), CONVERT T (44); потім READ ROM з CRC
+def ow_levels(transactions, us=1.0):
+    k = lambda t: int(round(t / us))                    # noqa: E731
+    out = [1] * k(100)
+    for tr in transactions:
+        out += [0] * k(500) + [1] * k(30) + [0] * k(120) + [1] * k(300)
+        for byte in tr:
+            for i in range(8):
+                low = 6 if (byte >> i) & 1 else 65
+                out += [0] * k(low) + [1] * k(75 - low)
+        out += [1] * k(100)
+    return out
+
+
+rom = [0x28, 0x6B, 0x1F, 0x07, 0x00, 0x00, 0x80]
+rom.append(B.crc8_maxim(rom))
+r = B.decode_onewire(ow_levels([[0xCC, 0x44], [0x33] + rom]), 1000)
+kinds = [e["kind"] for e in r["events"]]
+assert kinds[:4] == ["reset", "presence", "byte", "byte"], kinds
+assert r["transactions"] == [[0xCC, 0x44], [0x33] + rom], r["transactions"]
+names = [e["name"] for e in r["events"] if e["kind"] == "byte"]
+assert names[:3] == ["SKIP ROM", "CONVERT T", "READ ROM"], names
+assert r["crc"] and "правильний" in r["crc"][0] and r["dropped"] == 0 and r["error"] is None, r["crc"]
+bad = rom[:7] + [rom[7] ^ 1]
+assert "ПОМИЛКА" in B.decode_onewire(ow_levels([[0x33] + bad]), 1000)["crc"][0]
+assert B.crc8_maxim([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00]) == 0xA2   # приклад з Maxim AN27
+assert B.decode_onewire(ow_levels([[0xCC]], us=2.0), 2000)["transactions"] == [[0xCC]]
+assert B.decode_onewire([1, 0, 1], 10000)["error"]
+
+# ШІМ 1 кГц 25 %, 1 мкс на точку; серво 50 Гц 1,5 мс, 10 мкс на точку
+pwm = ([0] * 100 + ([1] * 250 + [0] * 750) * 5)[:4900]
+r = B.decode_pwm(pwm, 1000)
+assert len(r["pulses"]) == 4 and abs(r["freq"][0] - 1000) < 1e-6 and abs(r["duty"][0] - 25) < 1e-9, r["freq"]
+assert r["servo"] is None and abs(r["high"][0] - 250e-6) < 1e-12
+servo = [0] * 50 + ([1] * 150 + [0] * 1850) * 3
+r = B.decode_pwm(servo, 10000)
+assert r["servo"] and abs(r["servo"]["width_s"] - 1.5e-3) < 1e-9 and abs(r["servo"]["angle"] - 90) < 1e-6, r
+assert B.decode_pwm([0, 1, 1, 0], 1000)["error"]
 print("bus decode test OK")

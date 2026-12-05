@@ -209,7 +209,8 @@ def calc_logic(p):
         f = p["freq_khz"] * 1e3
         span, trig, edge = 3.0 / f, "AUTO", "rise"
         checks = [{"ch": 1, "what": "freq", "near": f, "tol_pct": 5, "text": "частота"},
-                  {"ch": 1, "what": "vpp", "near": vcc, "tol_pct": 20, "text": "розмах"}]
+                  {"ch": 1, "what": "vpp", "near": vcc, "tol_pct": 20, "text": "розмах"},
+                  {"ch": 1, "what": "overshoot", "max": 20.0, "text": "викид фронту (дзвін)"}]
     tb = L.TIMEBASES[pick_timebase(span / DIVS_X)]
     lvl = vcc * 500
     ch = {"on": True, "probe": probe, "vdiv_mv": vd, "coupling": "DC", "level_div": vcc * 500 / vd}
@@ -256,31 +257,53 @@ def build(recipe, params=None):
 
 
 # ------------------------------------------------------------- перевірка результату
+# що можна перевіряти в "what" і в чому: В, Гц, с, %. Канал "ch": 1, 2 або 3 - траса M (математика, лише
+# vpp / mean / rms). period..acrms рахуються з усього буфера (scope_math.pulse).
+WHATS = {"vpp": "В", "mean": "В", "rms": "В", "min": "В", "max": "В", "freq": "Гц", "period": "с", "duty": "%",
+         "width_pos": "с", "width_neg": "с", "rise": "с", "fall": "с", "overshoot": "%", "acrms": "В"}
+
+
+def ch_name(ch):
+    return "M" if ch == 3 else "CH%d" % ch
+
+
 def evaluate(checks, meas):
-    """meas: [вимірювання CH1, CH2] із ScopeView (vpp/mean/freq у В і Гц) -> [(ok|None, текст)]."""
+    """meas: [вимірювання CH1, CH2, M] із ScopeView (у В, Гц, с, %) -> [(ok|None, текст)].
+    Перевірка: "max" - не більше, "min" - не менше, "near" + "tol_pct" - близько до."""
     out = []
     for c in checks:
         m = meas[c["ch"] - 1] if c["ch"] - 1 < len(meas) else None
-        if not m:
-            out.append((None, "CH%d: %s - немає даних" % (c["ch"], c["text"])))
+        val = m.get(c["what"]) if m else None
+        name = ch_name(c["ch"])
+        if val is None:
+            out.append((None, "%s: %s - немає даних" % (name, c["text"])))
             continue
-        key = {"vpp": "vpp", "mean": "mean", "freq": "freq"}[c["what"]]
-        val = m.get(key, 0.0)
         shown = fmt_value(val, c["what"])
-        if "max" in c:
-            ok = val <= c["max"]
-            out.append((ok, "CH%d %s: %s (межа %s) - %s" % (c["ch"], c["text"], shown, fmt_value(c["max"], c["what"]),
-                                                         "у нормі" if ok else "БІЛЬШЕ за межу")))
+        if "max" in c or "min" in c:
+            lo, hi = c.get("min"), c.get("max")
+            ok = (lo is None or val >= lo) and (hi is None or val <= hi)
+            lim = " ... ".join(fmt_value(x, c["what"]) if x is not None else "" for x in (lo, hi)) \
+                if lo is not None and hi is not None else fmt_value(hi if hi is not None else lo, c["what"])
+            why = "у нормі" if ok else ("БІЛЬШЕ за межу" if hi is not None and val > hi else "МЕНШЕ за межу")
+            out.append((ok, "%s %s: %s (межа %s) - %s" % (name, c["text"], shown, lim, why)))
         elif "near" in c:
             tol = abs(c["near"]) * c.get("tol_pct", 5) / 100.0
             ok = abs(val - c["near"]) <= tol
-            out.append((ok, "CH%d %s: %s (очікується %s ±%g %%) - %s" % (
-                c["ch"], c["text"], shown, fmt_value(c["near"], c["what"]), c.get("tol_pct", 5),
+            out.append((ok, "%s %s: %s (очікується %s ±%g %%) - %s" % (
+                name, c["text"], shown, fmt_value(c["near"], c["what"]), c.get("tol_pct", 5),
                 "так" if ok else "НЕ збігається")))
     return out
 
 
 def fmt_value(v, what):
+    unit = WHATS.get(what, "В")
+    if unit == "%":
+        return "%.1f %%" % v
+    if unit == "с":
+        a = abs(v)
+        for lim, k, u in ((1, 1, "с"), (1e-3, 1e3, "мс"), (1e-6, 1e6, "мкс"), (0, 1e9, "нс")):
+            if a >= lim:
+                return "%.3g %s" % (v * k, u)
     if what == "freq":
         if v <= 0:
             return "---"

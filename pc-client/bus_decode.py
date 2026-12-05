@@ -207,3 +207,132 @@ def decode_spi(clk, data, rising=True, word_bits=8, msb_first=True, gap_clocks=3
 def ascii_char(value):
     """Друкований символ байта або None."""
     return chr(value) if 32 <= value < 127 else None
+
+
+# ------------------------------------------------------------------ 1-Wire
+# Звичайна швидкість (не overdrive): скидання - низький рівень ≥ 480 мкс, присутність - відповідь пристрою
+# 60-240 мкс; біт - низький імпульс: 1 - коротший за ~15 мкс, 0 - 60-120 мкс. Біти - молодшим першим.
+ONEWIRE_RESET_US = 380.0          # довше - скидання (з запасом під неточну розгортку)
+ONEWIRE_BIT1_US = 16.0            # коротше - біт 1, довше (до скидання) - біт 0
+ONEWIRE_ROM = {0x33: "READ ROM", 0x55: "MATCH ROM", 0xCC: "SKIP ROM", 0xF0: "SEARCH ROM", 0xEC: "ALARM SEARCH",
+               0x3C: "OVERDRIVE SKIP", 0x69: "OVERDRIVE MATCH"}
+ONEWIRE_FUNC = {0x44: "CONVERT T", 0xBE: "READ SCRATCHPAD", 0x4E: "WRITE SCRATCHPAD", 0x48: "COPY SCRATCHPAD",
+                0xB8: "RECALL E2", 0xB4: "READ POWER SUPPLY"}       # DS18B20 і подібні
+
+
+def crc8_maxim(data):
+    """CRC-8 Dallas/Maxim (поліном x^8 + x^5 + x^4 + 1), як у ROM-коді й scratchpad пристроїв 1-Wire."""
+    crc = 0
+    for byte in data:
+        for _ in range(8):
+            mix = (crc ^ byte) & 1
+            crc >>= 1
+            if mix:
+                crc ^= 0x8C
+            byte >>= 1
+    return crc
+
+
+def decode_onewire(bits, period_ns):
+    """1-Wire (звичайна швидкість) з одного каналу. Рівень спокою - високий.
+
+    Повертає {'events': [{'kind': 'reset'|'presence'|'byte', 'start', 'end', 'value', 'name'}], 'transactions':
+    [[байти після одного скидання]], 'crc': [текст перевірки CRC], 'dropped': бітів у неповному байті,
+    'error': текст|None}. Ім'я команди - для першого байта після скидання (команди ROM) і першого після
+    SKIP ROM / MATCH ROM + 8 байтів (функції DS18B20)."""
+    us = period_ns / 1000.0
+    res = {"events": [], "transactions": [], "crc": [], "dropped": 0, "error": None}
+    if us <= 0 or us > 5.0:
+        res["error"] = "замало точок: потрібно ≤ 5 мкс на точку (розгортка ≤ 100 мкс/под)"
+        return res
+    lows = [(s, n) for s, n, lvl in runs(bits) if lvl == 0 and s > 0]   # низький рівень, обрізаний зліва - ні
+    if lows and lows[-1][0] + lows[-1][1] >= len(bits):
+        lows = lows[:-1]                                                 # обрізаний справа
+    cur, value, nbits, start, last_reset_end = None, 0, 0, None, None
+
+    def flush_byte(end):
+        nonlocal value, nbits, start
+        ev = {"kind": "byte", "start": start, "end": end, "value": value, "name": None}
+        res["events"].append(ev)
+        if cur is not None:
+            cur.append(value)
+            name_command(cur, ev)
+        value, nbits, start = 0, 0, None
+
+    def name_command(tr, ev):
+        if len(tr) == 1:
+            ev["name"] = ONEWIRE_ROM.get(tr[0])
+        elif (len(tr) == 2 and tr[0] == 0xCC) or (len(tr) == 10 and tr[0] == 0x55):
+            ev["name"] = ONEWIRE_FUNC.get(tr[-1])
+
+    for s, n in lows:
+        dur = n * us
+        if dur >= ONEWIRE_RESET_US:
+            if nbits:
+                res["dropped"] += nbits
+                value, nbits, start = 0, 0, None
+            res["events"].append({"kind": "reset", "start": s, "end": s + n, "value": None, "name": None})
+            cur = []
+            res["transactions"].append(cur)
+            last_reset_end = s + n
+            continue
+        if last_reset_end is not None and (s - last_reset_end) * us <= 70 and 50 <= dur <= 300:
+            res["events"].append({"kind": "presence", "start": s, "end": s + n, "value": None, "name": None})
+            last_reset_end = None
+            continue
+        last_reset_end = None
+        bit = 1 if dur < ONEWIRE_BIT1_US else 0
+        if start is None:
+            start = s
+        value |= bit << nbits
+        nbits += 1
+        if nbits == 8:
+            flush_byte(s + n)
+    res["dropped"] += nbits
+    for tr in res["transactions"]:
+        if len(tr) >= 9 and tr[0] == 0x33:
+            rom = tr[1:9]
+            res["crc"].append("ROM %s: CRC %s" % (" ".join("%02X" % b for b in rom),
+                                                   "правильний" if crc8_maxim(rom[:7]) == rom[7] else "ПОМИЛКА"))
+        for k in range(len(tr) - 9):
+            if tr[k] == 0xBE and len(tr) >= k + 10:
+                pad = tr[k + 1:k + 10]
+                ok = crc8_maxim(pad[:8]) == pad[8]
+                res["crc"].append("scratchpad %s: CRC %s" % (" ".join("%02X" % b for b in pad),
+                                                             "правильний" if ok else "ПОМИЛКА"))
+    if not res["events"]:
+        res["error"] = "низьких імпульсів не знайдено (лінія не 1-Wire або поріг не той)"
+    return res
+
+
+# ------------------------------------------------------------------ ШІМ / серво
+def decode_pwm(bits, period_ns):
+    """Повні періоди ШІМ (від фронту до фронту) з одного каналу.
+
+    Повертає {'pulses': [{'start', 'end', 'high_s', 'period_s'}], 'freq': (сер, мін, макс) Гц,
+    'duty': (сер, мін, макс) %, 'high': (сер, мін, макс) с, 'servo': None або {'width_s', 'angle'},
+    'error': текст|None}. Серво - коли період 2,5-25 мс (40-400 Гц), а імпульс 0,4-2,6 мс; кут - за
+    поширеною шкалою 1,0 мс = 0°, 1,5 мс = 90°, 2,0 мс = 180° (у різних серво межі різні)."""
+    per = period_ns * 1e-9
+    res = {"pulses": [], "freq": None, "duty": None, "high": None, "servo": None, "error": None}
+    rs = runs(bits)
+    rises = [s for s, _n, lvl in rs[1:] if lvl == 1]                    # фронти: початки високих ділянок
+    if len(rises) < 2:
+        res["error"] = "менше двох фронтів у буфері - збільште розгортку (більше часу на поділку)"
+        return res
+    high_len = {s: n for s, n, lvl in rs if lvl == 1}
+    for a, b in zip(rises, rises[1:]):
+        res["pulses"].append({"start": a, "end": b, "high_s": high_len[a] * per, "period_s": (b - a) * per})
+
+    def stat(vals):
+        return (sum(vals) / len(vals), min(vals), max(vals))
+
+    ps = res["pulses"]
+    res["freq"] = stat([1.0 / p["period_s"] for p in ps])
+    res["duty"] = stat([100.0 * p["high_s"] / p["period_s"] for p in ps])
+    res["high"] = stat([p["high_s"] for p in ps])
+    t_per = sum(p["period_s"] for p in ps) / len(ps)
+    w = res["high"][0]
+    if 2.5e-3 <= t_per <= 25e-3 and 0.4e-3 <= w <= 2.6e-3:
+        res["servo"] = {"width_s": w, "angle": (w - 1.0e-3) / 1.0e-3 * 180.0}
+    return res

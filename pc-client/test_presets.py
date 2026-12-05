@@ -60,4 +60,15 @@ user = P.load_user()
 assert {u["name"] for u in user} == {"Мій тест", "Старий"}, user
 mine = next(u for u in user if u["name"] == "Мій тест")
 assert P.build(mine)[0][:10] == P.build(buck)[0][:10], (P.build(mine)[0], P.build(buck)[0])
+# нові вимірювання (з усього буфера) і траса M
+checks = [{"ch": 1, "what": "duty", "near": 50.0, "tol_pct": 10, "text": "шпаруватість"},
+          {"ch": 1, "what": "rise", "max": 1e-6, "text": "фронт"},
+          {"ch": 3, "what": "rms", "min": 0.5, "max": 2.0, "text": "RMS суми"},
+          {"ch": 2, "what": "overshoot", "max": 20.0, "text": "викид"}]
+meas = [{"duty": 52.0, "rise": 2e-6}, {"overshoot": None}, {"rms": 1.0}]
+res = P.evaluate(checks, meas)
+assert [r[0] for r in res] == [True, False, True, None], res
+assert "2 мкс" in res[1][1] and "БІЛЬШЕ" in res[1][1] and res[2][1].startswith("M RMS суми"), res
+assert P.fmt_value(52.04, "duty") == "52.0 %" and P.fmt_value(3.3e-8, "fall") == "33 нс"
+assert P.evaluate([{"ch": 3, "what": "vpp", "max": 1, "text": "x"}], [None, None])[0][0] is None
 print("presets test OK: %d рецептів" % len(lib))
