@@ -10,16 +10,16 @@ English: [README.md](README.md).
 
 | Що | Версія | Завантажити | На приладі |
 |---|---|---|---|
-| Прошивка, найновіша | **u2.0** (гілка `u2.0`, на upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0) | не перевірено |
+| Прошивка, найновіша | **u2.0** (гілка `u2.0`, на upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0)| швидка перевірка 2026-12-14: прошивається, вмикається, меню, зміна мови; решта не перевірено |
 | Прошивка, остання перевірена | **u16** (гілка `hw-v0.4`, на upstream `7dcf996`) | [v2026.10.1-u16](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u16) | перевірено |
 | Прошивка | u17 (гілка `hw-v0.4`) | [v2026.10.1-u17](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u17) | не перевірено |
-| Програма для ПК | **2C23T Control 0.10.0** (Windows, Linux) | [pc-v0.10.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.10.0) | у зібраному вигляді не перевірено |
+| Програма для ПК | **2C23T Control 0.11.0** (Windows, Linux) | [pc-v0.11.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.11.0) | 0.11.0 не перевірено; збірка 0.9.0 запускається у Windows |
 
 Усі випуски: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases).
 
 > **Нове: гілка [`u2.0`](https://github.com/invanberin/OpenScope-2C23T-ua/tree/u2.0)** — доповнення форку
 > перенесено на реліз upstream v2026.12.4, а в програмі для ПК з'явилися курсори, FFT і декодери UART / I2C / SPI.
-> **На приладі ще не перевірено**; план тестів і як повідомити: [docs/TESTING.uk.md у u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.uk.md).
+> **На приладі - лише швидка перевірка** (2026-12-14: прошивається, вмикається, меню, зміна мови); план тестів і як повідомити: [docs/TESTING.uk.md у u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.uk.md).
 
 > ## ⚠ Попередження
 > Прошивка сторонньої прошивки може зробити прилад непрацездатним. Програма постачається **без жодних
@@ -90,7 +90,7 @@ USB; для частини кроків — щуп, батарейка 1,5 В, �
 
 1. Вимкнути прилад. Затиснути **MENU** і ввімкнути - з'явиться диск `FNIRSI IAP`.
 2. Скопіювати на нього `F2C23T-v2026.10.1-uNN-HW4.0-08007000.bin` з релізу (або з теки [`prebuilt/`](prebuilt/README.uk.md),
-   там же неперевірена збірка u2.0).
+   там же збірка u2.0, поки лише швидко перевірена).
    На Linux, якщо файловий менеджер не копіює: `cp <файл> "/run/media/$USER/FNIRSI IAP/" && sync`.
 3. Екран на секунду ввімкнеться, і прилад вимкнеться сам. Увімкнути кнопкою живлення.
 4. Перевірити версію: Settings → INFO.
@@ -117,7 +117,7 @@ tools/build_hw4.sh            # -> build-zig-hw4/F2C23T-<версія>-HW4.0-080
 ## Програма для ПК
 
 `pc-client/` - **2C23T Control**, Python 3 + PyQt6 (Windows і Linux). Готові збірки для Windows і Linux поточної
-версії (гілка u2.0, працює й з u17): [pc-v0.10.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.10.0).
+версії (гілка u2.0, працює й з u17): [pc-v0.11.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.11.0).
 
 ```sh
 cd pc-client

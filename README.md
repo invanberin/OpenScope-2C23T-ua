@@ -10,16 +10,16 @@ hardware revision **V0.4**, a Ukrainian user interface and a desktop client.
 
 | What | Version | Download | On a device |
 |---|---|---|---|
-| Firmware, newest | **u2.0** (branch `u2.0`, on upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0) | not tested |
+| Firmware, newest | **u2.0** (branch `u2.0`, on upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0)| quick check 2026-12-14: flashes, boots, menus, language switch; the rest not tested |
 | Firmware, last tested | **u16** (branch `hw-v0.4`, on upstream `7dcf996`) | [v2026.10.1-u16](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u16) | tested |
 | Firmware | u17 (branch `hw-v0.4`) | [v2026.10.1-u17](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u17) | not tested |
-| Desktop client | **2C23T Control 0.10.0** (Windows, Linux) | [pc-v0.10.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.10.0) | not tested in this packaged form |
+| Desktop client | **2C23T Control 0.11.0** (Windows, Linux) | [pc-v0.11.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.11.0) | 0.11.0 not tested; the 0.9.0 build starts on Windows |
 
 All releases: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases).
 
 > **New: branch [`u2.0`](https://github.com/invanberin/OpenScope-2C23T-ua/tree/u2.0)** — the fork's additions
 > moved onto upstream release v2026.12.4, plus scope cursors, FFT and UART / I2C / SPI decoders in the desktop
-> client. **Not tested on a device yet**; test plan and how to report: [docs/TESTING.md on u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md).
+> client. **Only a quick check on a device so far** (2026-12-14: flashes, boots, menus, language switch); test plan and how to report: [docs/TESTING.md on u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/blob/u2.0/docs/TESTING.md).
 
 > ## ⚠ Warning
 > Flashing custom firmware can leave the instrument unusable. This software comes with **no warranty**
@@ -91,7 +91,7 @@ for this revision is 2.1.0 ("GW"). Notes on pins and behaviour: [docs/HARDWARE.m
 
 1. Switch the instrument off. Hold **MENU** and switch it on — a USB disk `FNIRSI IAP` appears.
 2. Copy `F2C23T-v2026.10.1-uNN-HW4.0-08007000.bin` from the release (or from the [`prebuilt/`](prebuilt/README.md) folder,
-   which also has the untested u2.0 build) onto that disk.
+   which also has the u2.0 build, only quick-checked so far) onto that disk.
    On Linux, if the file manager refuses, use `cp <file> "/run/media/$USER/FNIRSI IAP/" && sync`.
 3. The screen lights for a second and the instrument switches off. Switch it on with the power key.
 4. Check Settings → INFO for the version.
@@ -118,7 +118,7 @@ The commit history builds reproducibly: the tip of `main` gives exactly the rele
 ## Desktop client
 
 `pc-client/` — **2C23T Control**, Python 3 + PyQt6 (Windows and Linux). Ready-made Windows and Linux builds of
-the current version (u2.0 branch, also works with u17): [pc-v0.10.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.10.0).
+the current version (u2.0 branch, also works with u17): [pc-v0.11.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.11.0).
 
 ```sh
 cd pc-client
