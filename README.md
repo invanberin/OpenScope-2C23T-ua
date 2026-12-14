@@ -11,17 +11,18 @@ and the desktop client) on top of upstream release **v2026.12.4**. The older for
 
 | What | Version | Download | On a device |
 |---|---|---|---|
-| Firmware, newest | **u2.0** (branch `u2.0`, on upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0) | not tested |
+| Firmware, newest | **u2.0** (branch `u2.0`, on upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0)| quick check 2026-12-14: flashes, boots, menus, language switch; the rest not tested |
 | Firmware, last tested | **u16** (branch `hw-v0.4`, on upstream `7dcf996`) | [v2026.10.1-u16](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u16) | tested |
 | Firmware | u17 (branch `hw-v0.4`) | [v2026.10.1-u17](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u17) | not tested |
-| Desktop client | **2C23T Control 0.10.0** (Windows, Linux) | [pc-v0.10.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.10.0) | not tested in this packaged form |
+| Desktop client | **2C23T Control 0.11.0** (Windows, Linux) | [pc-v0.11.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.11.0) | 0.11.0 not tested; the 0.9.0 build starts on Windows |
 
 All releases: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases).
 
-> ## ⚠ Not tested on a real device
-> As of 2026-12-04 **nothing in this branch has been run on an instrument.** The host tests and the
-> firmware builds pass; the instrument itself has not been flashed with it. Use it only if you are ready to
-> go back to another firmware over IAP. The bootloader (`0x08000000`–`0x08006FFF`) is never touched.
+> ## ⚠ Only a quick check on a device
+> On 2026-12-14 an instrument was flashed with this firmware for the first time: it **flashes, boots, the menus
+> work and the language switches**. The multimeter, oscilloscope and generator were only clicked through in the
+> menus, nothing was measured - **everything else is not tested.** The host tests and the firmware builds pass.
+> Use it only if you are ready to go back to another firmware over IAP. The bootloader (`0x08000000`–`0x08006FFF`) is never touched.
 > Only **HW V0.4** (HW4.0 build, app at `0x08007000`) is targeted by this fork.
 >
 > **Please report what you find** — failures and successes alike: see
@@ -58,7 +59,7 @@ The script itself is tested only against simulators and has not been run on Wind
 
 | Area | Change on top of upstream v2026.12.4 | On a device |
 |---|---|---|
-| Language | Ukrainian interface (Settings → Language EN/UA); Cyrillic added to upstream's Inter fonts | not tested |
+| Language | Ukrainian interface (Settings → Language EN/UA); Cyrillic added to upstream's Inter fonts | switching tested 2026-12-14 |
 | USB | Settings → USB: DISK+COM (upstream's USB ID `2E3C:5720`), COM only (`2E3C:5722`), DISK only (`2E3C:5723`); re-enumerates 1.2 s after the last change | not tested |
 | Scope | Trace averaging Off / 4 / 16 / 64 triggered frames (Analytical / Math menu, long `CH1`), `AVG` pill in the status bar | not tested |
 | Keys | UP/DOWN direction in the settings grid on HW V0.4 | not tested on this branch |
