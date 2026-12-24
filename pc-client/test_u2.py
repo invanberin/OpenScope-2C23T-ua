@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import openscope_link as L
 
 # Версія вибирає таблиці журналу; за замовчуванням - u17.
-assert not L.is_u2("v2026.10.1-u17") and L.is_u2("v2026.12.4-u2.0") and not L.is_u2(None)
+assert not L.is_u2("v2026.10.1-u17") and L.is_u2("v2026.12.4-u2.0") and L.is_u2("v2026.12.10-u2.1") and not L.is_u2(None)
 assert L.describe_log(8, (4 << 16) | (5 << 8) | 6) == "НАЛАШТУВ.: ВНИЗ МОВА -> УСЕРЕДН."
 L.set_firmware("v2026.12.4-u2.0")
 assert L.FIRMWARE_U2 and L.SETTINGS_ROWS is L.SETTINGS_ROWS_U2

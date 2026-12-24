@@ -4,6 +4,7 @@
 #include "dmm.h"
 #include "display.h"
 #include "fw_update.h"
+#include "irq_guard.h"
 #include "remote.h"
 #include "usb_cdc.h"
 #include "settings.h"
@@ -230,6 +231,9 @@ static void dmm_beep_service(uint32_t elapsed_ms) {
 
     ui_set_live_wire_detected((uint8_t)(live_mode && live_beep_hold_ms));
 
+    // A PC9 edge may start the buzzer between the decision above and the write below; without the guard
+    // it could be left marked as on while its PWM channel is off, silent for the whole contact.
+    uint32_t mask = irq_save();
     if (ui_beep_ms && !buzzer_on) {
         if (elapsed_ms >= ui_beep_ms) {
             ui_beep_ms = 0;
@@ -259,6 +263,7 @@ static void dmm_beep_service(uint32_t elapsed_ms) {
     } else {
         board_buzzer_set(buzzer_on);
     }
+    irq_restore(mask);
 }
 
 // A new reading and a reading that just went stale both change what the
@@ -362,10 +367,18 @@ int main(void) {
 #if !HW_TARGET_HW40
             lcd_service_pending_rows();
 #endif
+#if LEGACY_RING_TRIGGER && SCOPE_HW_CAPTURE
+            if (ui_scope_idle()) break;
+#endif
             now = board_millis();
             dmm_beep_service(now - last_beep);
             last_beep = now;
             if (input_event_pending() || now - idle_ms >= 20u) break;
+#if HW_TARGET_HW40
+            // A frame can carry the continuity fallback: decode it now
+            // instead of after the rest of the idle window.
+            if (dmm_frame_pending() && ui_diode_beep_enabled()) break;
+#endif
             board_idle_wait();
         } while (1);
         uint32_t idle_ticks = load_counter_elapsed(idle_start, load_counter_read());

@@ -92,6 +92,8 @@ static char dmm_unit[6] = "V";
 // the unit it spells for both is "DEG" (see format_unit), so the scale would
 // be lost the moment the unit string is all the screen has to go on.
 static uint8_t dmm_unit_fahrenheit;
+// Bit 0 of frame[2] distinguishes AC (1) from DC (0) in AUTO voltage mode.
+static uint8_t dmm_reading_ac;
 static char dmm_status[9] = "B0 RX00";
 
 static uint8_t format_unit(uint8_t flags_a, uint8_t flags_b, uint8_t flags_c, char out[6]);
@@ -288,8 +290,6 @@ static void default_value_for_mode(uint8_t mode, char out[10]) {
         text_copy(out, "L1UE", 10);
     } else if (mode == 8u) {
         text_copy(out, "0000", 10);
-    } else if (mode == 12u) {
-        text_copy(out, "0.0000", 10);
     } else {
         text_copy(out, "0.000", 10);
     }
@@ -412,6 +412,7 @@ static void dmm_apply_missing_uart_fallback(void) {
     dmm_valid = 1;
     dmm_synthetic_valid = 1;
     dmm_unit_fahrenheit = 0;
+    dmm_reading_ac = 0;
 }
 
 static uint8_t unit_is_voltage(const char *unit) {
@@ -605,8 +606,11 @@ static dmm_frame_result_t parse_frame(const uint8_t frame[DMM_FRAME_LEN]) {
         return 0;
     }
 
+    uint8_t new_ac = dmm_current_mode == 0u && unit_is_voltage(new_unit) &&
+                     !text_equal(new_value, "AUTO") && (frame[2] & 0x01u);
     changed = (uint8_t)(!dmm_valid || dmm_synthetic_valid || !text_equal(new_value, dmm_value) ||
-                        !text_equal(new_unit, dmm_unit) || new_fahrenheit != dmm_unit_fahrenheit);
+                        !text_equal(new_unit, dmm_unit) || new_fahrenheit != dmm_unit_fahrenheit ||
+                        new_ac != dmm_reading_ac);
     text_copy(dmm_value, new_value, sizeof(dmm_value));
     text_copy(dmm_unit, new_unit, sizeof(dmm_unit));
     dmm_numeric_valid = new_numeric;
@@ -615,6 +619,7 @@ static dmm_frame_result_t parse_frame(const uint8_t frame[DMM_FRAME_LEN]) {
     dmm_synthetic_valid = 0;
     dmm_reading_age_ms = 0;
     dmm_unit_fahrenheit = new_fahrenheit;
+    dmm_reading_ac = new_ac;
     return changed ? DMM_FRAME_CHANGED : DMM_FRAME_REPEAT;
 }
 
@@ -831,6 +836,10 @@ dmm_frame_result_t dmm_poll(void) {
     return parse_frame(frame);
 }
 
+uint8_t dmm_frame_pending(void) {
+    return rx_ready;
+}
+
 // Drop a real reading the meter has stopped confirming and ask it again.
 // Fallback readings (no UART at all) are not confirmed by frames and never age.
 static uint8_t dmm_age_reading(uint32_t elapsed_ms) {
@@ -916,6 +925,10 @@ const char *dmm_unit_text(void) {
 // when it formats the reading for display or USB.
 uint8_t dmm_unit_is_fahrenheit(void) {
     return dmm_unit_fahrenheit;
+}
+
+uint8_t dmm_reading_is_ac(void) {
+    return dmm_reading_ac;
 }
 
 const char *dmm_mode_name(void) {

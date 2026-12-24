@@ -24,6 +24,7 @@
 #include "ui_text.h"
 #include "ui_status.h"
 #include "scope_overlay.h"
+#include "scope_metrics.h"
 #include "arb_csv.h"
 
 #include <stdint.h>
@@ -31,7 +32,6 @@
 #define GEN_DEFAULT_AMP_TENTHS 33u
 #define GEN_DEFAULT_DUTY_PERCENT 50u
 #define GEN_DEFAULT_FREQ_HZ 1000u
-#define GEN_DEFAULT_FREQ_UNIT 0u
 #define GEN_MIN_FREQ_HZ 1u
 #define GEN_MAX_FREQ_HZ 2000000u
 #define GEN_DEFAULT_PARAM 1u
@@ -39,19 +39,21 @@
 #define UI_PARAM_CHIP_W 72u
 #define UI_PARAM_CHIP_GAP 6u
 #define GEN_PARAM_ROW_X UI_PARAM_ROW_X
-#define GEN_PARAM_CHIP_W UI_PARAM_CHIP_W
 #define GEN_PARAM_CHIP_GAP UI_PARAM_CHIP_GAP
-#define GEN_OUTPUT_X (GEN_PARAM_ROW_X + (GEN_PARAM_CHIP_W + GEN_PARAM_CHIP_GAP) * 3u)
-#define GEN_OUTPUT_W GEN_PARAM_CHIP_W
-#define GEN_FREQ_EDIT_DIGITS 4u
-#define GEN_FREQ_EDIT_UNIT 4u
+#define GEN_WAVE_CHIP_W 72u
+#define GEN_FREQ_CHIP_W 96u
+#define GEN_DUTY_CHIP_W 58u
+#define GEN_AMP_CHIP_W 62u
+#define GEN_OUTPUT_X (GEN_PARAM_ROW_X + GEN_WAVE_CHIP_W + GEN_FREQ_CHIP_W + GEN_DUTY_CHIP_W + 3u * GEN_PARAM_CHIP_GAP)
+#define GEN_OUTPUT_W GEN_AMP_CHIP_W
+#define GEN_FREQ_EDIT_DIGITS 7u
 #define GEN_FREQ_UNIT_COUNT 3u
 #define GEN_DUTY_EDIT_DIGITS 3u
 #define GEN_AMP_EDIT_DIGITS 2u
 // The build sets this (see VERSION in the Makefile); the literal is the
 // fallback for host builds, and tests/dmm.c checks the two agree.
 #ifndef FIRMWARE_VERSION_TEXT
-#define FIRMWARE_VERSION_TEXT "v2026.12.4"
+#define FIRMWARE_VERSION_TEXT "v2026.12.10"
 #endif
 #ifndef SCOPE_UI_SAFE_STUB
 #define SCOPE_UI_SAFE_STUB 1
@@ -111,6 +113,9 @@ typedef enum {
     MENU_ITEM_MATH_MODE,
     MENU_ITEM_MATH_OP,
     MENU_ITEM_HIDE_TRACES,
+#if LEGACY_RING_TRIGGER
+    MENU_ITEM_ACQUISITION,
+#endif
     MENU_ITEM_AVERAGING, // fork (from u17): trace averaging over N triggered frames
 
     MENU_ITEM_BODE_START,
@@ -126,8 +131,15 @@ static const uint8_t math_menu_order[] = {
     MENU_ITEM_MATH_MODE,
     MENU_ITEM_MATH_OP,
     MENU_ITEM_HIDE_TRACES,
-    MENU_ITEM_AVERAGING
+#if LEGACY_RING_TRIGGER
+    MENU_ITEM_ACQUISITION,
+#else
+    MENU_ITEM_AVERAGING,
+#endif
 };
+
+_Static_assert(sizeof(math_menu_order) / sizeof(math_menu_order[0]) == SETTINGS_SCOPE_ANALYSIS_ROWS,
+               "Analysis menu and persisted row limit must agree");
 
 static const uint8_t bode_menu_order[] = {
     MENU_ITEM_PLOT,
@@ -211,17 +223,19 @@ typedef struct {
     uint8_t decimals;
     uint8_t zero_count;
     uint8_t zero_idle;
+    uint8_t is_ac;
     dmm_running_t run;
     char unit[6];
 } dmm_stats_t;
 
 enum {
     SCOPE_TRACE_MAX_POINTS = LCD_WIDTH,
-    SCOPE_SAMPLE_COUNT = 2048,
-    SCOPE_SAMPLE_BYTES = SCOPE_SAMPLE_COUNT * 2,
+    SCOPE_SAMPLE_COUNT = FPGA_SAMPLE_COUNT,
+    SCOPE_SAMPLE_BYTES = FPGA_SCOPE_BUFFER_BYTES,
     SCOPE_CAPTURE_GUARD = 2, // Stock block measurements omit two samples at each end.
     SCOPE_CAPTURE_VALID_END = SCOPE_SAMPLE_COUNT - SCOPE_CAPTURE_GUARD, // exclusive
     SCOPE_SAMPLES_PER_DIV = 25,
+    SCOPE_READOUT_INTERVAL_MS = 250,
     SCOPE_VISIBLE_SAMPLE_COUNT = SCOPE_X_DIVS * SCOPE_SAMPLES_PER_DIV,
     SCOPE_SLOW_ROLL_MIN_MS = 20,
     SCOPE_MEASURE_WINDOW = 10,
@@ -265,6 +279,7 @@ static uint8_t ui_load_pct;
 static uint8_t ui_load_peak_pct;
 static uint16_t ui_render_ms_x10;
 static uint16_t scope_frame_age_ms;
+static uint8_t scope_paint_pending;
 static uint16_t scope_frame_interval_x10ms;
 // DWT wall time, independent of LCD transfers and the UI polling cadence.
 // About 750 ms at 192 MHz and 600 ms at 240 MHz.
@@ -282,7 +297,6 @@ static uint8_t dmm_rel_active;
 static uint8_t dmm_live_wire_alert;
 static uint8_t beep_preview_requested;
 static uint8_t gen_freq_edit_pos;
-static uint8_t gen_freq_unit = GEN_DEFAULT_FREQ_UNIT;
 static uint8_t gen_deferred_apply;
 static uint16_t gen_deferred_apply_ms;
 static uint8_t gen_output_applied;
@@ -312,29 +326,68 @@ static uint8_t arb_file_index;
 static uint8_t arb_loaded;
 static uint16_t arb_sample_count;
 static uint8_t arb_samples[2048];
-static uint8_t scope_samples[SCOPE_SAMPLE_BYTES] __attribute__((aligned(4)));
-static uint8_t scope_capture_samples[SCOPE_SAMPLE_BYTES] __attribute__((aligned(4)));
+// Capture, rendering and USB run in the main loop. Only publish a complete
+// accepted record; rejected frames and calibration use the other bank.
+// Timer ROLL and block acquisition are mutually exclusive. Keep linearised
+// ROLL voltages in the visible bank without consuming another 2400 bytes.
+static union {
+    uint8_t raw[SCOPE_SAMPLE_BYTES];
+    float roll[2][SCOPE_SLOW_ROLL_MAX_POINTS];
+} scope_banks[2];
+static uint8_t scope_front;
+#define scope_samples scope_banks[scope_front].raw
+#define scope_capture_samples scope_banks[scope_front ^ 1u].raw
+#define scope_roll_codes scope_banks[scope_front].roll
 static uint8_t scope_frame_valid;
+#if LEGACY_RING_TRIGGER
+static uint8_t scope_peak_requested;
+static uint8_t scope_frame_peak; // The published bank, not the next arm or the HOLD zoom.
+static uint8_t scope_record_channel; // 0 = interleaved, 1/2 = all 4096 bytes from this ADC.
+#else
+#define scope_frame_peak 0
+#define scope_record_channel 0
+#endif
+
+static inline uint16_t scope_record_count(void) {
+    return scope_record_channel ? SCOPE_SAMPLE_BYTES : SCOPE_SAMPLE_COUNT;
+}
+
+static inline unsigned scope_stride(void) {
+    return scope_record_channel ? 1u : 2u;
+}
+
+static inline unsigned scope_raw_index(unsigned pos, unsigned ch) {
+    return scope_record_channel ? pos : 2u * pos + ch;
+}
+
+// Digital zoom is a view of the frozen capture, never a new acquisition rate.
+static struct {
+    uint16_t count, anchor;
+    uint8_t timebase;
+} scope_hold_view;
 static uint16_t scope_frame_id;
 static uint8_t scope_min_raw[2];
 static uint8_t scope_max_raw[2];
-#if HW_TARGET_HW40 && HW4_CH2_RAW_USB
-static uint16_t ch2_min_pos, ch2_max_pos;
-static uint8_t ch2_raw_timebase;
-#endif
 static uint8_t scope_avg_raw[2];
-static uint32_t scope_sq_sum_raw[2];
 static int32_t scope_mean_mv[2];
-static uint8_t scope_measure_min_hist[2][SCOPE_MEASURE_WINDOW];
-static uint8_t scope_measure_max_hist[2][SCOPE_MEASURE_WINDOW];
-static uint16_t scope_measure_rms_hist[2][SCOPE_MEASURE_WINDOW];
+static scope_levels_t scope_levels[2];
+static scope_edges_t scope_record_edges[2];
+static float scope_smooth_mean[2], scope_smooth_square[2];
+static uint8_t scope_gate_known;
 static float scope_measure_freq_hist[2][SCOPE_MEASURE_WINDOW];
-static int32_t scope_measure_mean_hist[2][SCOPE_MEASURE_WINDOW];
 static uint8_t scope_measure_hist_pos;
 static uint8_t scope_measure_hist_ready;
+static struct {
+    uint16_t start, count;
+    uint8_t roll, known, transitions;
+} scope_freq_window;
+static uint8_t scope_stream_active;
 static uint8_t scope_ch_enabled[2] = {1, 1};
 static uint8_t scope_probe_x10[2];
 static uint8_t scope_vdiv_ch[2];
+// Keep the voltage requested before a series of gain changes, even across clipping.
+static int32_t scope_trigger_target_mv;
+static uint8_t scope_trigger_target_valid;
 static uint8_t scope_coupling_dc[2] = {1, 1};
 static int16_t scope_zero_offset[2];
 static uint8_t scope_auto_zero_active;
@@ -364,40 +417,66 @@ static uint8_t scope_cursor_timebase[2] = {SCOPE_TIMEBASE_DEFAULT, SCOPE_TIMEBAS
 static int32_t scope_cursor_level_mv[2] = {263, -263};
 static int8_t scope_ch_pos[2];
 static int8_t scope_h_pos;
+#if LEGACY_RING_TRIGGER
+enum {
+    SCOPE_RING_RADIUS = 32,
+    SCOPE_RING_SIDE = SCOPE_SAMPLE_COUNT / 2 - SCOPE_RING_RADIUS - 4,
+    SCOPE_RING_TARGET = 150 * SCOPE_X_DIVS,
+    SCOPE_RING_WIDE = 125 * SCOPE_X_DIVS,
+    SCOPE_RING_MID = 100 * SCOPE_X_DIVS,
+    SCOPE_RING_EDGE = 80 * SCOPE_X_DIVS,
+};
+_Static_assert(SCOPE_RING_EDGE <= SCOPE_RING_SIDE, "edge trigger must fit in half the ring");
+static uint16_t scope_record_target = SCOPE_RING_TARGET;
+#endif
 static int8_t scope_h_value_pos;
 static uint8_t scope_h_value_timebase;
 static uint8_t scope_measure_param;
-static uint8_t scope_measure_mask[2] = {1u, 1u};
+static uint16_t scope_measure_mask[2] = {1u, 1u};
+enum { MEAS_RECORD, MEAS_SCREEN, MEAS_CURSORS };
+static uint8_t scope_measure_gate;
 static uint8_t scope_measure_visible = 1;
 static uint16_t scope_roll_offset;
-static uint8_t scope_slow_roll_raw[2][SCOPE_SLOW_ROLL_MAX_POINTS];
-static uint16_t scope_slow_roll_count;
+typedef struct {
+    uint8_t raw[2][SCOPE_SLOW_ROLL_MAX_POINTS];
+    uint8_t ranges[SCOPE_SLOW_ROLL_MAX_POINTS];
+    uint16_t first, count;
+} scope_roll_record_t;
+// Triggered ROLL needs a stable front record even when keys, menus or USB
+// request a redraw before the next trigger. Free running writes directly.
+static scope_roll_record_t roll_front, roll_pending;
+#define scope_slow_roll_raw roll_front.raw
+#define scope_slow_roll_count roll_front.count
 static uint8_t scope_slow_roll_timebase = 0xFFu;
 static uint16_t scope_slow_roll_seq = 0xFFFFu;
 static uint16_t scope_trigger_offset;
 static uint8_t scope_trigger_locked;
+enum { SCOPE_PHASE_ONE = 4096 };
+static int32_t scope_crossing_q12 = -1;
 static uint8_t scope_roll_trigger_pending;
-static uint16_t scope_roll_trigger_seq;
-static uint16_t scope_roll_trigger_target_seq;
+static uint16_t scope_roll_post_left;
 static int16_t scope_roll_display_offset;
 static scope_column_t scope_after_columns[2][SCOPE_TRACE_MAX_POINTS];
 static uint16_t scope_after_count[2];
 static uint8_t scope_after_valid[2];
 static uint8_t ui_math_menu_visible = 0; // 0 = Hidden, 1 = Displayed on Screen
-static uint8_t scope_math_selected = 0; // 0=MODE, 1=MATH OP, 2=FFT DISPLAY/XY, 3=WINDOW, 4=CLEAR HISTORY, 5=HIDE TRACES
+static uint8_t scope_math_selected;
 static uint8_t scope_math_mode = 0; // 0 = OFF, 1 = ON
 static uint8_t scope_math_op = 0; // 0 = A+B, 1 = A-B, 2 = B-A
 static uint8_t scope_fft_src = 0; // 0 = OFF, 1 = CH1, 2 = CH2, 3 = XY MODE, 4 = BODE
 static uint8_t scope_fft_window = 0;  // 0 = HANN, 1 = HAMMING, 2 = BLACKMAN, 3 = RECTANGLE
 static uint8_t scope_fft_display = 0; // 0 = NORMAL, 1 = AVERAGING, 2 = MAX HOLD
-// Static array to preserve history across frames for display processing
-static float fft_history[FFT_SIZE / 2] = {0.0f};
-static float fft_input_buffer[FFT_SIZE];
-static float fft_output_buffer[FFT_SIZE / 2];
+enum { PLOT_X = 8, PLOT_Y = 28, PLOT_W = 304, PLOT_H = 190, FFT_COLUMNS = PLOT_W - 2 };
+static float fft_history[FFT_COLUMNS];
+static union {
+    fft_peak_t columns[FFT_COLUMNS];
+    float bode[FFT_SIZE];
+} spectrum;
 static struct {
-    uint16_t frame, base, count, peak;
+    uint16_t frame, base, count, peak, peak_bin, size, label_ms;
     uint8_t src, window, display, range, probe, timebase;
     float amplitude, hz_per_bin;
+    uint32_t peak_label_hz;
 } fft_result;
 static uint8_t scope_hide_traces = 0; // 0=NONE, 1=CH1, 2=CH2, 3=ALL
 static uint32_t bode_start_hz = 100u;
@@ -435,12 +514,12 @@ typedef struct {
 static bode_saved_state_t bode_saved;
 static int32_t dmm_rel_ref_fixed;
 static char dmm_hold_value[10];
+static const char *dmm_hold_title;
 static uint8_t dmm_hold_range_decimals;
 static char dmm_hold_unit[6];
 static char dmm_rel_unit[6];
 static char dmm_rel_value[12];
 static char dmm_rel_ref_value[10];
-static char dmm_low_current_value[10];
 static settings_state_t ui_settings;
 
 static void ui_settings_copy(settings_state_t *dst, const settings_state_t *src) {
@@ -632,8 +711,30 @@ enum {
     SCOPE_MEASURE_VAVG,
     SCOPE_MEASURE_VRMS,
     SCOPE_MEASURE_FREQ,
+    SCOPE_MEASURE_PERIOD,
+    SCOPE_MEASURE_DUTY,
+    SCOPE_MEASURE_HIGH,
+    SCOPE_MEASURE_LOW,
+    SCOPE_MEASURE_AC_RMS,
+    SCOPE_MEASURE_RISE,
+    SCOPE_MEASURE_FALL,
     SCOPE_MEASURE_COUNT,
 };
+_Static_assert((int)SCOPE_MEASURE_COUNT == (int)SETTINGS_SCOPE_MEASURE_COUNT, "measurement storage");
+
+// Both render passes, damage tracking and trigger placement share the same rows.
+typedef struct {
+    char value[16];
+    uint16_t width;
+    uint8_t measure;
+} scope_readout_t;
+
+static struct {
+    scope_readout_t row[2][SETTINGS_SCOPE_MAX_READOUTS];
+    uint16_t changed[2], mask[2], widest[2];
+    uint16_t delay_ms, frame;
+    uint8_t count[2], layout_changed, gate, probes, pending;
+} scope_readouts;
 
 // Screen labels, with the SI prefixes spelled properly: "US" is not a unit
 // and "MS" could be read as megaseconds. Display only -- the USB protocol
@@ -791,11 +892,9 @@ static void scope_format_delta_time(char out[14]);
 static void scope_format_delta_level(char out[14]);
 static void scope_step_measure_param(int8_t dir);
 static void scope_toggle_measure_for_channel(uint8_t idx);
-static void scope_toggle_measure_visible(void);
 static uint32_t scope_timebase_unit_ns_value(void);
 static uint32_t scope_sample_period_ns(void);
-static float scope_estimate_freq_hz(const uint8_t *samples, uint16_t count, uint8_t stride,
-                                       uint8_t min_raw, uint8_t max_raw);
+static float scope_sample_interval_ns(void);
 static int8_t scope_clamp_channel_pos(uint8_t idx, int16_t pos);
 static float scope_estimate_freq_hz_window(uint8_t idx, uint16_t start, uint16_t end, uint8_t min_raw, uint8_t max_raw);
 static void scope_auto_zero_begin(uint8_t mask);
@@ -807,13 +906,14 @@ static uint8_t scope_auto_time_service(void);
 static void scope_auto_channel_request(uint8_t mask);
 static void scope_auto_channel_service(void);
 static uint8_t scope_auto_channel_tune_vdiv(uint8_t idx);
-static void scope_set_channel_pos_from_avg(uint8_t idx);
 static void ui_apply_saved_runtime_settings(void);
 static uint8_t scope_any_menu_open(void);
 static uint8_t scope_softkey_menu_open(void);
 static void scope_clear_menus(void);
 static void scope_trace_invalidate(void);
+static void scope_clear_hold_zoom(void);
 static void scope_apply_settings_keep_frame(uint8_t keep_frame);
+static void scope_apply_settings(void);
 static void ui_render_scope_frame(void);
 static uint32_t bode_step_freq_for(uint8_t step, uint8_t total_steps);
 static uint8_t bode_auto_timebase(uint32_t freq_hz);
@@ -869,50 +969,6 @@ static uint16_t gen_freq_unit_max_value(uint8_t unit) {
     return (uint16_t)max_value;
 }
 
-static uint16_t gen_freq_editor_value(void) {
-    uint32_t multiplier = gen_freq_unit_multiplier(gen_freq_unit);
-    uint32_t value = ui.gen_freq_hz / multiplier;
-    uint16_t max_value = gen_freq_unit_max_value(gen_freq_unit);
-
-    if (value < 1u) {
-        value = 1u;
-    } else if (value > max_value) {
-        value = max_value;
-    }
-    return (uint16_t)value;
-}
-
-static void gen_freq_set_editor_value(uint16_t value) {
-    uint16_t max_value = gen_freq_unit_max_value(gen_freq_unit);
-    uint32_t hz;
-
-    if (value < 1u) {
-        value = 1u;
-    } else if (value > max_value) {
-        value = max_value;
-    }
-    hz = (uint32_t)value * gen_freq_unit_multiplier(gen_freq_unit);
-    if (hz < GEN_MIN_FREQ_HZ) {
-        hz = GEN_MIN_FREQ_HZ;
-    } else if (hz > GEN_MAX_FREQ_HZ) {
-        hz = GEN_MAX_FREQ_HZ;
-    }
-    ui.gen_freq_hz = hz;
-}
-
-static void gen_freq_step_editor_unit(int8_t dir) {
-    uint16_t value = gen_freq_editor_value();
-
-    if (dir > 0) {
-        if (gen_freq_unit + 1u < GEN_FREQ_UNIT_COUNT) {
-            ++gen_freq_unit;
-        }
-    } else if (gen_freq_unit > 0u) {
-        --gen_freq_unit;
-    }
-    gen_freq_set_editor_value(value);
-}
-
 static void freq_sync_display_unit(uint8_t *unit, uint32_t hz) {
     if (*unit >= GEN_FREQ_UNIT_COUNT) {
         *unit = 0;
@@ -923,18 +979,13 @@ static void freq_sync_display_unit(uint8_t *unit, uint32_t hz) {
     }
 }
 
-static void gen_freq_sync_editor_unit(void) {
-    freq_sync_display_unit(&gen_freq_unit, ui.gen_freq_hz);
-}
-
-static void format_gen_freq_digits(char out[5]) {
-    uint16_t value = gen_freq_editor_value();
-
-    out[0] = (char)('0' + (value / 1000u) % 10u);
-    out[1] = (char)('0' + (value / 100u) % 10u);
-    out[2] = (char)('0' + (value / 10u) % 10u);
-    out[3] = (char)('0' + value % 10u);
-    out[4] = 0;
+static void format_gen_freq_digits(char out[GEN_FREQ_EDIT_DIGITS + 1u]) {
+    uint32_t hz = ui.gen_freq_hz;
+    out[GEN_FREQ_EDIT_DIGITS] = 0;
+    for (uint8_t i = GEN_FREQ_EDIT_DIGITS; i > 0; --i) {
+        out[i - 1u] = (char)('0' + hz % 10u);
+        hz /= 10u;
+    }
 }
 
 static uint8_t battery_display_full(void) {
@@ -1064,39 +1115,103 @@ static uint8_t scope_safe_timebase(void) {
     return ui.scope_timebase < SCOPE_TIMEBASE_COUNT ? ui.scope_timebase : SCOPE_TIMEBASE_DEFAULT;
 }
 
+static uint8_t scope_view_timebase(void) {
+    return scope_hold_view.count ? scope_hold_view.timebase : scope_safe_timebase();
+}
+
+static uint8_t scope_frame_held(void) {
+    return !ui.running && scope_frame_valid;
+}
+
 static uint8_t scope_slow_roll_active(void) {
     return ui.scope_display == SCOPE_DISPLAY_YT &&
            scope_safe_timebase() >= SCOPE_SLOW_ROLL_TIMEBASE_START;
 }
 
+#if LEGACY_RING_TRIGGER
+static uint8_t scope_peak_available(void) {
+    // At 50 us/div even the densest record gives the FPGA more than
+    // 16 fabric clocks per byte for snapshot, selection and RAM write.
+    return ui.scope_display == SCOPE_DISPLAY_YT && !scope_slow_roll_active() &&
+           scope_timebase_unit_ns[scope_safe_timebase()] >= 5000u &&
+           !scope_fft_src && !scope_math_mode && !scope_auto_time_active &&
+           !scope_auto_channel_mask && !scope_auto_zero_active && !bode_is_sweeping;
+}
+
+static uint8_t scope_peak_active(void) {
+    return scope_peak_requested && scope_peak_available();
+}
+
+static uint8_t scope_desired_channel(void) {
+    if (scope_ch_enabled[0] == scope_ch_enabled[1] ||
+        ui.scope_display != SCOPE_DISPLAY_YT || scope_slow_roll_active() ||
+        scope_peak_active() || scope_fft_src >= 3u || scope_math_mode ||
+        scope_auto_time_active || scope_auto_channel_mask || scope_auto_zero_active ||
+        bode_is_sweeping) return 0;
+    return scope_ch_enabled[0] ? 1u : 2u;
+}
+#endif
+
+static const char *scope_title(void) {
+#if LEGACY_RING_TRIGGER
+    if (scope_frame_held() ? scope_frame_peak : scope_peak_active()) return "Scope: PEAK";
+#endif
+    return "Oscilloscope";
+}
+
+// Only the legacy Y-T ring owns a DMA back bank and a hardware trigger.
+// Timer ROLL, autoset, calibration and Bode own their respective arm sequences.
+static uint8_t scope_live_ring(void) {
+    return LEGACY_RING_TRIGGER && !SCOPE_UI_SAFE_STUB && ui.mode == UI_MODE_SCOPE &&
+           ui.running && ui.overlay == UI_OVERLAY_NONE && ui.scope_display == SCOPE_DISPLAY_YT &&
+           !scope_slow_roll_active() && !scope_auto_time_active && !scope_auto_channel_mask &&
+           !scope_auto_zero_active && !bode_is_sweeping;
+}
+
 static void scope_slow_roll_reset(void) {
-    scope_slow_roll_count = 0;
+    roll_front.count = roll_front.first = 0;
+    roll_pending.count = roll_pending.first = 0;
     scope_slow_roll_timebase = scope_safe_timebase();
     scope_slow_roll_seq = 0xFFFFu;
     scope_roll_trigger_pending = 0;
-    scope_roll_trigger_seq = 0;
-    scope_roll_trigger_target_seq = 0;
+    scope_roll_post_left = 0;
     scope_roll_display_offset = 0;
     for (uint16_t i = 0; i < SCOPE_SLOW_ROLL_MAX_POINTS; ++i) {
         scope_slow_roll_raw[0][i] = 128;
         scope_slow_roll_raw[1][i] = 128;
+        roll_front.ranges[i] = 0;
     }
 }
 
-static uint8_t scope_slow_roll_raw_at(uint8_t ch, uint16_t logical_index) {
-    return scope_slow_roll_raw[ch][logical_index];
+static uint16_t roll_index(const scope_roll_record_t *record, uint16_t i) {
+    i += record->first;
+    return i < SCOPE_SLOW_ROLL_MAX_POINTS ? i : i - SCOPE_SLOW_ROLL_MAX_POINTS;
+}
+
+static uint8_t roll_gap(uint16_t i) {
+    return roll_front.ranges[roll_index(&roll_front, i)] == SCOPE_ROLL_GAP;
 }
 
 static void scope_roll_trigger_reset(void) {
     scope_roll_trigger_pending = 0;
-    scope_roll_trigger_seq = 0;
-    scope_roll_trigger_target_seq = 0;
-    scope_roll_display_offset = 0;
+    scope_roll_post_left = 0;
+    roll_pending.count = roll_pending.first = 0;
 }
 
 static void scope_trigger_reset(void) {
+    scope_paint_pending = 0;
     scope_auto_sweep = SWEEP_IDLE;
     scope_trigger_locked = 0;
+    // A trigger configuration change must not mix the previous series into
+    // the next readout, but its last complete record remains displayable.
+    scope_measure_hist_pos = 0;
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        scope_smooth_mean[ch] = scope_levels[ch].mean;
+        scope_smooth_square[ch] = scope_levels[ch].mean_square;
+        for (unsigned i = 0; i < SCOPE_MEASURE_WINDOW; ++i)
+            scope_measure_freq_hist[ch][i] = 0;
+    }
+    scope_freq_window.known = 0;
     scope_roll_trigger_reset();
 }
 
@@ -1104,6 +1219,19 @@ static uint8_t scope_safe_vdiv(void) {
     uint8_t idx = ui.active_ch == 2u ? 1u : 0u;
 
     return scope_vdiv_ch[idx] < SCOPE_VDIV_COUNT ? scope_vdiv_ch[idx] : 0u;
+}
+
+static uint8_t scope_enabled_channel(void) {
+    uint8_t ch = ui.active_ch == 2u;
+    if (scope_ch_enabled[ch]) return ch;
+    ch ^= 1u;
+    return scope_ch_enabled[ch] ? ch : SETTINGS_SCOPE_CHANNEL_COUNT;
+}
+
+static uint8_t scope_direct_vdiv_channel(void) {
+    if (!ui.running || ui.scope_display == SCOPE_DISPLAY_XY || scope_fft_src ||
+        ui_math_menu_visible || scope_any_menu_open()) return SETTINGS_SCOPE_CHANNEL_COUNT;
+    return scope_enabled_channel();
 }
 
 static uint8_t scope_channel_range_index(uint8_t idx) {
@@ -1160,15 +1288,20 @@ static uint8_t scope_param_is_global(uint8_t param) {
                                 param);
 }
 
-static uint8_t scope_measure_bit(uint8_t measure) {
+static uint16_t scope_measure_bit(uint8_t measure) {
     if (measure >= SCOPE_MEASURE_COUNT) {
         measure = SCOPE_MEASURE_VPP;
     }
-    return (uint8_t)(1u << measure);
+    return (uint16_t)(1u << measure);
 }
 
-static uint8_t scope_measure_valid_mask(void) {
-    return (uint8_t)((1u << SCOPE_MEASURE_COUNT) - 1u);
+static uint16_t scope_measure_valid_mask(void) {
+    return (uint16_t)((1u << SCOPE_MEASURE_COUNT) - 1u);
+}
+
+static uint8_t scope_measure_enabled_count(uint8_t ch) {
+    if (ch >= 2u) return 0;
+    return (uint8_t)__builtin_popcount(scope_measure_mask[ch] & scope_measure_valid_mask());
 }
 
 static uint8_t scope_measure_enabled_for(uint8_t idx, uint8_t measure) {
@@ -1244,6 +1377,8 @@ static void scope_sanitize_state(void) {
     if (scope_measure_param >= SCOPE_MEASURE_COUNT) {
         scope_measure_param = SCOPE_MEASURE_VPP;
     }
+    if (scope_measure_gate == MEAS_CURSORS && (ui.scope_cursor_mode != SCOPE_CURSOR_TIME ||
+        ui.scope_display != SCOPE_DISPLAY_YT || scope_fft_src)) scope_measure_gate = MEAS_SCREEN;
     if (scope_hide_traces >= 4u ||
         (scope_hide_traces == 3u && !scope_math_mode && !scope_fft_src)) {
         scope_hide_traces = 0u;
@@ -1332,11 +1467,11 @@ static const char *scope_cursor_chip_label(void) {
 }
 
 static const char *scope_timebase_label(void) {
-    return scope_timebases[scope_safe_timebase()];
+    return scope_timebases[scope_view_timebase()];
 }
 
 static const char *scope_timebase_chip_label(void) {
-    return scope_timebases_short[scope_safe_timebase()];
+    return scope_timebases_short[scope_view_timebase()];
 }
 
 // The same range for the eye rather than for the host: "500mV", not the
@@ -1510,7 +1645,7 @@ static void math_menu_step_selected(int8_t dir) {
 static void scope_pretty_value(const char *in, char *out, uint8_t size);
 static uint16_t scope_tint(uint16_t color, uint16_t under);
 static uint16_t scope_pill_width(const char *label, const char *value);
-static void scope_draw_pill(int16_t x, uint16_t y, const char *label, const char *value,
+static void scope_draw_pill(int16_t x, uint16_t y, uint16_t w, const char *label, const char *value,
                             uint16_t fill, uint16_t label_fg, uint16_t value_fg, uint16_t under);
 
 // A label on the plot: small smooth type, units spaced and cased.
@@ -1628,7 +1763,7 @@ static void ui_draw_math_menu(void) {
         uint16_t fill;
         switch (menu[row]) {
         case MENU_ITEM_PLOT:
-            ui_list_row(y, "Plot", fft_status_text[scope_fft_src], sel, 1, D_SCOPE);
+            ui_list_row(y, "Plot", fft_status_text[scope_fft_src], sel, !(scope_frame_peak && scope_frame_held()), D_SCOPE);
             break;
         case MENU_ITEM_FFT_WINDOW:
             ui_list_row(y, "FFT window", fft_window_text[scope_fft_window], sel, fft_on, D_SCOPE);
@@ -1637,7 +1772,7 @@ static void ui_draw_math_menu(void) {
             ui_list_row(y, "FFT display", fft_display_text[scope_fft_display], sel, fft_on, D_SCOPE);
             break;
         case MENU_ITEM_MATH_MODE:
-            ui_list_row(y, "Math", math_status_text[scope_math_mode ? 1 : 0], sel, 1, D_SCOPE);
+            ui_list_row(y, "Math", math_status_text[scope_math_mode ? 1 : 0], sel, !((scope_frame_peak || scope_record_channel) && scope_frame_held()), D_SCOPE);
             break;
         case MENU_ITEM_MATH_OP:
             ui_list_row(y, "Operation", math_op_text[scope_math_op], sel, scope_math_mode, D_SCOPE);
@@ -1650,6 +1785,13 @@ static void ui_draw_math_menu(void) {
                                                          ui_settings.scope_avg : 0u],
                         sel, scope_fft_src != 3u, D_SCOPE);
             break;
+#if LEGACY_RING_TRIGGER
+        case MENU_ITEM_ACQUISITION:
+            ui_list_row(y, "Acquisition", !scope_peak_requested ? "Sample" :
+                        scope_peak_available() ? "Peak Detect" : "Peak (idle)",
+                        sel, !scope_frame_held(), D_SCOPE);
+            break;
+#endif
         case MENU_ITEM_BODE_START:
             fill = ui_list_row(y, "Start freq", 0, sel, 1, D_SCOPE);
             ui_list_digits(y, freq_clamp_display(bode_start_hz, bode_start_unit), editing, ui_edit_digit_index,
@@ -1671,6 +1813,12 @@ static void ui_draw_math_menu(void) {
     }
 }
 
+static void scope_fft_peak_label(void) {
+    if (ui.running && fft_result.label_ms) return;
+    fft_result.peak_label_hz = (uint32_t)(fft_result.peak_bin * fft_result.hz_per_bin + 0.5f);
+    fft_result.label_ms = SCOPE_READOUT_INTERVAL_MS;
+}
+
 static void scope_prepare_fft(void) {
     if (scope_fft_src < 1u || scope_fft_src > 2u ||
         ui.scope_display != SCOPE_DISPLAY_YT || scope_slow_roll_active() || !scope_frame_valid ||
@@ -1681,7 +1829,6 @@ static void scope_prepare_fft(void) {
 
     uint8_t target_ch = (uint8_t)(scope_fft_src - 1u);
     uint16_t visible_samples = scope_visible_sample_count();
-    uint16_t source_count = visible_samples < FFT_SIZE ? visible_samples : FFT_SIZE;
     uint16_t base = scope_capture_window_start();
     uint8_t range = scope_channel_range_index(target_ch);
     uint8_t probe = scope_probe_x10[target_ch];
@@ -1689,9 +1836,15 @@ static void scope_prepare_fft(void) {
         fft_result.display == scope_fft_display && fft_result.range == range && fft_result.probe == probe &&
         fft_result.timebase == ui.scope_timebase && fft_result.count == visible_samples;
     uint8_t same_frame = fft_result.frame == scope_frame_id;
-    if (same_settings && same_frame && fft_result.base == base) return;
-    if (!same_settings || (same_frame && fft_result.base != base)) {
-        for (unsigned i = 0; i < FFT_SIZE / 2u; ++i) fft_history[i] = 0;
+    if (same_settings && same_frame && fft_result.base == base) {
+        scope_fft_peak_label();
+        return;
+    }
+    uint8_t reset = !same_settings || (same_frame && fft_result.base != base);
+    if (reset) {
+        for (unsigned i = 0; i < FFT_COLUMNS; ++i) fft_history[i] = 0;
+        fft_result.amplitude = 0;
+        fft_result.label_ms = 0;
     }
     fft_result.src = scope_fft_src;
     fft_result.window = scope_fft_window;
@@ -1702,73 +1855,40 @@ static void scope_prepare_fft(void) {
     fft_result.count = visible_samples;
     fft_result.frame = scope_frame_id;
     fft_result.base = base;
-    float sum = 0.0f;
 
-    for (uint16_t i = 0; i < source_count; ++i) {
-        float sample_pos;
-        uint16_t idx_low;
-        uint16_t idx_high;
-        float weight;
-        float value;
-
-        if (visible_samples > FFT_SIZE) {
-            sample_pos = ((float)i * (float)(visible_samples - 1u)) / (float)(FFT_SIZE - 1u);
-            idx_low = (uint16_t)sample_pos;
-            idx_high = idx_low + 1u < visible_samples ? idx_low + 1u : idx_low;
-            weight = sample_pos - (float)idx_low;
-        } else {
-            idx_low = idx_high = i;
-            weight = 0.0f;
-        }
-
-        value = (float)scope_raw_delta_mv(target_ch, scope_samples[2u * (base + idx_low) + target_ch]);
-        if (weight != 0.0f) {
-            float next = (float)scope_raw_delta_mv(target_ch, scope_samples[2u * (base + idx_high) + target_ch]);
-            value += (next - value) * weight;
-        }
-        fft_input_buffer[i] = value;
-        sum += value;
+    // Use consecutive ADC samples, never the resampled screen or the USB trace.
+    fft_result.size = compute_adc_spectrum(scope_samples + scope_raw_index(base, target_ch),
+                                           visible_samples, scope_stride(), scope_fft_window,
+                                           spectrum.columns, FFT_COLUMNS);
+    if (!fft_result.size) {
+        fft_result.src = 0;
+        return;
     }
-
-    float mean = sum / (float)source_count;
-    for (uint16_t i = 0; i < source_count; ++i) {
-        fft_input_buffer[i] -= mean;
-    }
-
-    compute_fft(fft_input_buffer, source_count, fft_output_buffer, scope_fft_window);
-
-    uint16_t num_bins = FFT_SIZE / 2u;
-    uint16_t peak_bin = 1u;
-    float max_amplitude = 0.0f;
-    for (uint16_t i = 1u; i < num_bins; ++i) {
-        if (scope_fft_display == 1u) {
-            fft_history[i] = (0.25f * fft_output_buffer[i]) + (0.75f * fft_history[i]);
-        } else if (scope_fft_display == 2u) {
-            if (fft_output_buffer[i] > fft_history[i]) {
-                fft_history[i] = fft_output_buffer[i];
-            }
-        } else {
-            fft_history[i] = fft_output_buffer[i];
-        }
-        if (fft_history[i] > max_amplitude) {
-            max_amplitude = fft_history[i];
-            peak_bin = i;
+    float max_amplitude = 0;
+    uint16_t peak = 0;
+    for (uint16_t i = 0; i < FFT_COLUMNS; ++i) {
+        float v = spectrum.columns[i].magnitude;
+        if (scope_fft_display == 1u) v = 0.25f * v + 0.75f * fft_history[i];
+        if (scope_fft_display == 2u && v < fft_history[i]) v = fft_history[i];
+        fft_history[i] = v;
+        if (v > max_amplitude) {
+            max_amplitude = v;
+            peak = i;
         }
     }
-    fft_history[0] = fft_output_buffer[0];
-    float effective_sample_ns = (float)scope_sample_period_ns();
-    if (visible_samples > FFT_SIZE) {
-        effective_sample_ns *= (float)(visible_samples - 1u) / (float)(FFT_SIZE - 1u);
+    // MAX HOLD must retain the bin, not just the pixel, of the strongest signal.
+    if (scope_fft_display != 2u || max_amplitude > fft_result.amplitude) {
+        fft_result.peak = peak;
+        fft_result.peak_bin = spectrum.columns[peak].bin;
     }
-    fft_result.hz_per_bin = (1000000000.0f / effective_sample_ns) / (float)FFT_SIZE;
+    fft_result.hz_per_bin = (1000000000.0f / scope_sample_interval_ns()) / fft_result.size;
     fft_result.amplitude = max_amplitude;
-    fft_result.peak = peak_bin;
+    scope_fft_peak_label();
 }
 
 static void ui_draw_fft_spectrum(uint16_t gx, uint16_t gy, uint16_t gw, uint16_t gh) {
     if (!fft_result.src || fft_result.amplitude <= 0.0f) return;
-    const uint16_t num_bins = FFT_SIZE / 2u;
-    float f_max_hz = fft_result.hz_per_bin * num_bins;
+    float f_max_hz = 500000000.0f / scope_sample_interval_ns();
     float height_scale = (float)(gh - 8u) / fft_result.amplitude;
     uint16_t bar_color = fft_result.src == 2u ? C_CH2 : C_CH1;
     uint16_t axis_color = D_PLOT_AXIS;
@@ -1782,8 +1902,8 @@ static void ui_draw_fft_spectrum(uint16_t gx, uint16_t gy, uint16_t gw, uint16_t
     scope_format_frequency_reading(freq_label, (uint32_t)(f_max_hz + 0.5f));
     scope_plot_label_right((int16_t)(gx + gw - 6u), (int16_t)(y_axis_top + 4u), freq_label, D_MUTED);
 
-    for (uint16_t i = 1u; i < num_bins; ++i) {
-        uint16_t x_pos = (uint16_t)(gx + ((uint32_t)i * gw) / num_bins);
+    for (uint16_t i = 0; i < FFT_COLUMNS; ++i) {
+        uint16_t x_pos = gx + 1u + i;
         int16_t bar_height = (int16_t)(fft_history[i] * height_scale);
         if (bar_height > (int16_t)(gh - 6u)) {
             bar_height = (int16_t)(gh - 6u);
@@ -1793,13 +1913,13 @@ static void ui_draw_fft_spectrum(uint16_t gx, uint16_t gy, uint16_t gw, uint16_t
         }
     }
 
-    scope_format_frequency_reading(freq_label, (uint32_t)((float)fft_result.peak * fft_result.hz_per_bin + 0.5f));
+    scope_format_frequency_reading(freq_label, fft_result.peak_label_hz);
     {
         char pretty[20];
         uint16_t w;
         scope_pretty_value(freq_label, pretty, sizeof(pretty));
         w = scope_pill_width("Peak", pretty);
-        scope_draw_pill((int16_t)(gx + (gw - w) / 2u), (uint16_t)(y_axis_top + 3u), "Peak", pretty,
+        scope_draw_pill((int16_t)(gx + (gw - w) / 2u), (uint16_t)(y_axis_top + 3u), w, "Peak", pretty,
                         scope_tint(D_AMBER, D_PLOT), D_AMBER, D_TEXT, D_PLOT);
     }
 }
@@ -2039,7 +2159,7 @@ static uint16_t bode_extract_channel(uint8_t target_ch, float *dst) {
     float sum = 0.0f;
     uint16_t i;
 
-    if (visible_samples < 2u) {
+    if (scope_record_channel || visible_samples < 2u) {
         for (i = 0; i < FFT_SIZE; ++i) {
             dst[i] = 0.0f;
         }
@@ -2052,7 +2172,7 @@ static uint16_t bode_extract_channel(uint8_t target_ch, float *dst) {
     source_count = visible_samples < FFT_SIZE ? visible_samples : FFT_SIZE;
     base = scope_capture_window_start();
 
-    for (i = 0; i < FFT_SIZE; ++i) {
+    for (i = source_count; i < FFT_SIZE; ++i) {
         dst[i] = 0.0f;
     }
 
@@ -2113,11 +2233,11 @@ static uint8_t bode_measure_step(uint8_t step) {
         return 0;
     }
 
-    source_count = bode_extract_channel(0, fft_input_buffer);
+    source_count = bode_extract_channel(0, spectrum.bode);
     if (!source_count) {
         return 0;
     }
-    effective_sample_ns = (float)scope_sample_period_ns();
+    effective_sample_ns = scope_sample_interval_ns();
     if (visible_samples > FFT_SIZE) {
         effective_sample_ns *= (float)(visible_samples - 1u) / (float)(FFT_SIZE - 1u);
     }
@@ -2131,9 +2251,9 @@ static uint8_t bode_measure_step(uint8_t step) {
         bin = (uint16_t)((FFT_SIZE / 2u) - 1u);
     }
 
-    compute_fft_bin(fft_input_buffer, source_count, scope_fft_window, bin, &mag_ch1, &phase_ch1);
-    bode_extract_channel(1, fft_input_buffer);
-    compute_fft_bin(fft_input_buffer, source_count, scope_fft_window, bin, &mag_ch2, &phase_ch2);
+    compute_fft_bin(spectrum.bode, source_count, scope_fft_window, bin, &mag_ch1, &phase_ch1);
+    bode_extract_channel(1, spectrum.bode);
+    compute_fft_bin(spectrum.bode, source_count, scope_fft_window, bin, &mag_ch2, &phase_ch2);
 
     if (mag_ch1 <= 0.0f || mag_ch2 <= 0.0f) {
         return 0;
@@ -2341,8 +2461,6 @@ static const char *scope_param_value(uint8_t param) {
 // Parameter chips (scope and generator rows) in the modern style.
 // ---------------------------------------------------------------------------
 
-static void scope_pretty_value(const char *in, char *out, uint8_t size);
-
 // Values as the chips show them: units spaced and cased ("20 mV", "1 µs"),
 // words in sentence case ("Auto", "Normal"), short codes kept (CH1, DC, X10).
 static void ui_chip_value(const char *in, char out[16]) {
@@ -2442,16 +2560,24 @@ static void draw_scope_trigger_param_row(uint16_t x, uint16_t y) {
 }
 
 static const char *scope_measure_pretty_label(uint8_t measure) {
-    static const char *const labels[] = {"Vpp", "Vmax", "Vmin", "Vavg", "Vrms", "Freq"};
-    return labels[measure < 6u ? measure : 0u];
+    static const char *const labels[SCOPE_MEASURE_COUNT] = {
+        "Vpp", "Vmax", "Vmin", "Vavg", "Vrms", "Freq", "Period", "Duty",
+        "High", "Low", "AC RMS", "Rise", "Fall"
+    };
+    // Fork: "High" / "Low" are translated as brightness levels elsewhere; pulse widths need their own words.
+    if (i18n_language() == I18N_UK && measure == SCOPE_MEASURE_HIGH) return "Pulse high";
+    if (i18n_language() == I18N_UK && measure == SCOPE_MEASURE_LOW) return "Pulse low";
+    return labels[measure < SCOPE_MEASURE_COUNT ? measure : 0u];
 }
 
 static const char *scope_measure_channel_state_label(uint8_t idx) {
-    return scope_measure_enabled_for(idx, scope_measure_param) ? "ON" : "OFF";
+    if (scope_measure_enabled_for(idx, scope_measure_param)) return "ON";
+    return scope_measure_enabled_count(idx) >= SETTINGS_SCOPE_MAX_READOUTS ? "FULL" : "OFF";
 }
 
 static const char *scope_measure_visible_label(void) {
-    return scope_measure_visible ? "ON" : "OFF";
+    static const char *const windows[] = {"Record", "Screen", "T1-T2"};
+    return scope_measure_visible ? windows[scope_measure_gate] : "OFF";
 }
 
 static void draw_scope_measure_chip(uint16_t x,
@@ -2502,10 +2628,45 @@ static void draw_scope_measure_param_row(uint16_t x, uint16_t y) {
                             ui.scope_measure_menu_sel == SCOPE_MEASURE_MENU_VISIBLE);
 }
 
+static scope_sampling_t scope_record_plan(void) {
+    scope_sampling_t plan = {.timebase = scope_safe_timebase()};
+#if LEGACY_RING_TRIGGER
+    plan.mono = scope_record_channel != 0;
+    plan.points = scope_record_target << plan.mono;
+#endif
+    return plan;
+}
+
+#if LEGACY_RING_TRIGGER
+static uint16_t scope_ring_target(void) {
+    // Leave room on both sides for the anchor search and phase rounding.
+    // Step the density rather than restarting the FPGA on each MOVE tick.
+    const uint32_t room = SCOPE_RING_SIDE * (2u * SCOPE_H_POS_LIMIT);
+    uint32_t side = SCOPE_H_POS_LIMIT + (scope_h_pos < 0 ? -scope_h_pos : scope_h_pos);
+    if (SCOPE_RING_TARGET * side <= room) return SCOPE_RING_TARGET;
+    if (SCOPE_RING_WIDE * side <= room) return SCOPE_RING_WIDE;
+    if (SCOPE_RING_MID * side <= room) return SCOPE_RING_MID;
+    return SCOPE_RING_EDGE;
+}
+#endif
+
+static uint32_t scope_intervals_across(uint32_t screen_ns) {
+#if LEGACY_RING_TRIGGER
+    // Screen duration is a whole number of ADC clocks. Do not round a
+    // fractional interval (e.g. 62.5 ns at 16 MS/s) to ns before scaling.
+    uint32_t clocks = screen_ns / FPGA_ADC_TICK_NS;
+    uint64_t phase = (uint64_t)clocks * scope_effective_span(scope_record_plan());
+    return (uint32_t)((phase + SCOPE_HW_SPAN_MAX / 2u) / SCOPE_HW_SPAN_MAX);
+#else
+    uint32_t sample_ns = scope_sample_period_ns();
+    return (screen_ns + sample_ns / 2u) / sample_ns;
+#endif
+}
+
 static uint16_t scope_visible_sample_count(void) {
+    if (scope_hold_view.count) return scope_hold_view.count;
     uint8_t timebase = scope_safe_timebase();
     uint32_t screen_ns;
-    uint32_t sample_ns;
     uint32_t count;
 
     if (timebase >= SCOPE_SLOW_ROLL_TIMEBASE_START) {
@@ -2513,17 +2674,16 @@ static uint16_t scope_visible_sample_count(void) {
     }
     // Capture timebases stay within 2.4 s per screen, so this fits in 32 bits.
     screen_ns = scope_timebase_unit_ns[timebase] * SCOPE_X_DIVS * 10u;
-    sample_ns = scope_sample_period_ns();
-    count = (screen_ns + sample_ns / 2u) / sample_ns;
+    count = scope_intervals_across(screen_ns);
     if (count < 2u) {
         count = 2u;
     }
-    uint16_t limit = scope_dense_capture(scope_timebase_unit_ns[timebase]) ?
-                     SCOPE_SAMPLE_COUNT - 1u : SCOPE_VISIBLE_SAMPLE_COUNT;
+    uint16_t limit = LEGACY_RING_TRIGGER || scope_dense_capture(scope_timebase_unit_ns[timebase]) ?
+                     scope_record_count() - 1u : SCOPE_VISIBLE_SAMPLE_COUNT;
     if (count > limit) {
         count = limit;
     }
-    return (uint16_t)count;
+    return (uint16_t)(scope_frame_peak ? count & ~1u : count);
 }
 
 static int32_t scope_h_pos_sample_offset(void) {
@@ -2538,7 +2698,9 @@ static int32_t scope_h_pos_sample_offset(void) {
     return numerator / SCOPE_H_POS_LIMIT;
 }
 
-static uint8_t scope_zoom_timebase(void) {
+static uint8_t scope_yt_zoom(void) {
+    if (scope_frame_peak || ui.scope_display != SCOPE_DISPLAY_YT) return 0;
+    if (scope_hold_view.count) return scope_hold_view.count <= SCOPE_VISIBLE_SAMPLE_COUNT;
     return scope_safe_timebase() < 3u;
 }
 
@@ -2552,16 +2714,17 @@ typedef struct { uint16_t left, right; } scope_window_margins_t;
 static scope_window_margins_t scope_window_margins(void) {
     uint16_t guard = scope_yt_capture_guard();
     // In zoom the width is counted in intervals; reserve the right endpoint as well.
-    return (scope_window_margins_t){guard, guard + (guard && scope_zoom_timebase())};
+    return (scope_window_margins_t){guard, guard + scope_yt_zoom()};
 }
 
 static uint16_t scope_capture_window_start(void) {
-    uint16_t max_start = (uint16_t)(SCOPE_SAMPLE_COUNT - scope_visible_sample_count());
+    uint16_t max_start = (uint16_t)(scope_record_count() - scope_visible_sample_count());
     int32_t start = scope_trigger_locked ? (int32_t)scope_trigger_offset :
         (int32_t)(max_start / 2u) + scope_h_pos_sample_offset();
-#if LEGACY_RING_TRIGGER
-    if (scope_trigger_locked) start -= scope_trigger_screen_sample_pos();
-#endif
+    if (scope_trigger_locked && (LEGACY_RING_TRIGGER || scope_hold_view.count)) {
+        uint16_t anchor = scope_hold_view.count ? scope_hold_view.anchor : scope_trigger_offset;
+        start = (int32_t)anchor - scope_trigger_screen_sample_pos();
+    }
 
     // Capture boundaries are not adjacent in time; never wrap a display window.
     scope_window_margins_t margins = scope_window_margins();
@@ -2572,7 +2735,7 @@ static uint16_t scope_capture_window_start(void) {
     if (start > max_start) {
         return max_start;
     }
-    return (uint16_t)start;
+    return (uint16_t)(scope_frame_peak ? start & ~1 : start);
 }
 
 static uint16_t scope_trigger_screen_sample_pos(void) {
@@ -2582,7 +2745,7 @@ static uint16_t scope_trigger_screen_sample_pos(void) {
     if (pos < 0) {
         return 0;
     }
-    visible_samples += HW_TARGET_HW40 && ui.scope_display == SCOPE_DISPLAY_YT && scope_zoom_timebase();
+    visible_samples += scope_yt_zoom();
     if (pos >= (int32_t)visible_samples) {
         return (uint16_t)(visible_samples - 1u);
     }
@@ -2711,6 +2874,10 @@ static int8_t scope_clamp_channel_pos(uint8_t idx, int16_t pos) {
     return (int8_t)pos;
 }
 
+static void scope_center_channel_zero(uint8_t ch) {
+    scope_ch_pos[ch] = scope_clamp_channel_pos(ch, scope_visible_grid_mid_y() - scope_channel_base_center_for(ch));
+}
+
 static int32_t scope_signed_round_div(int32_t value, int32_t divisor) {
     if (value >= 0) {
         return (value + divisor / 2) / divisor;
@@ -2775,7 +2942,7 @@ static uint8_t scope_cursor_x_from_value(uint8_t idx) {
         scope_safe_timebase();
     pos = scope_rescale_cursor_value_for_timebase(scope_cursor_time_value[idx],
                                                   scope_timebase_unit_ns[timebase],
-                                                  scope_timebase_unit_ns[scope_safe_timebase()]);
+                                                  scope_timebase_unit_ns[scope_view_timebase()]);
     raw = (int16_t)(128 + pos);
     if (raw < 0) {
         raw = 0;
@@ -2794,7 +2961,7 @@ static void scope_cursor_time_sync_screen(void) {
 static void scope_cursor_store_time_from_raw(uint8_t idx) {
     idx = idx ? 1u : 0u;
     scope_cursor_time_value[idx] = (int16_t)scope_cursor_x[idx] - 128;
-    scope_cursor_timebase[idx] = scope_safe_timebase();
+    scope_cursor_timebase[idx] = scope_view_timebase();
 }
 
 static int32_t scope_cursor_level_mv_from_raw(uint8_t raw) {
@@ -3020,13 +3187,7 @@ static const char *scope_cursor_pos_label(uint8_t idx) {
             }
         }
     } else if ((scope_fft_src == 1u || scope_fft_src == 2u) && ui.scope_cursor_mode == SCOPE_CURSOR_TIME) {
-        float effective_sample_ns = (float)scope_sample_period_ns();
-        uint16_t vis = scope_visible_sample_count();
-        if (vis > SCOPE_SAMPLE_COUNT) vis = SCOPE_SAMPLE_COUNT;
-        if (vis > FFT_SIZE) {
-            effective_sample_ns *= (float)(vis - 1u) / (float)(FFT_SIZE - 1u);
-        }
-        float sample_rate_hz = 1000000000.0f / effective_sample_ns;
+        float sample_rate_hz = 1000000000.0f / scope_sample_interval_ns();
         uint32_t freq = (uint32_t)(((float)scope_cursor_x[idx] / 255.0f) * (sample_rate_hz / 2.0f) + 0.5f);
         scope_format_frequency_reading(label[idx], freq);
     } else if (ui.scope_cursor_mode == SCOPE_CURSOR_TIME) {
@@ -3082,11 +3243,7 @@ static const char *scope_cursor_delta_chip_label(void) {
             scope_format_signed_float(&label[3], ddeg, "~");
         }
     } else if ((scope_fft_src == 1u || scope_fft_src == 2u) && ui.scope_cursor_mode == SCOPE_CURSOR_TIME) {
-        float eff_ns = (float)scope_sample_period_ns();
-        uint16_t vis = scope_visible_sample_count();
-        if (vis > SCOPE_SAMPLE_COUNT) vis = SCOPE_SAMPLE_COUNT;
-        if (vis > FFT_SIZE) eff_ns *= (float)(vis - 1u) / (float)(FFT_SIZE - 1u);
-        float sr_hz = 1000000000.0f / eff_ns;
+        float sr_hz = 1000000000.0f / scope_sample_interval_ns();
         float f_max = sr_hz / 2.0f;
         uint32_t f0 = (uint32_t)((float)scope_cursor_x[0] / 255.0f * f_max + 0.5f);
         uint32_t f1 = (uint32_t)((float)scope_cursor_x[1] / 255.0f * f_max + 0.5f);
@@ -3230,25 +3387,6 @@ static uint8_t dmm_sanitize_mode(uint8_t mode) {
     return mode < DMM_MODE_COUNT ? mode : DMM_MODE_AUTO;
 }
 
-static uint8_t text_is_numeric_reading(const char *text) {
-    uint8_t has_digit = 0;
-
-    if (*text == '-') {
-        ++text;
-    }
-
-    while (*text) {
-        if (*text >= '0' && *text <= '9') {
-            has_digit = 1;
-        } else if (*text != '.') {
-            return 0;
-        }
-        ++text;
-    }
-
-    return has_digit;
-}
-
 static void format_signed_fixed(int32_t value, char out[12]) {
     uint8_t pos = 0;
     uint32_t abs_value;
@@ -3291,47 +3429,6 @@ static uint8_t dmm_low_current_mode(void) {
     return ui.dmm_mode == DMM_MODE_AC_LO_CURR || ui.dmm_mode == DMM_MODE_DC_LO_CURR;
 }
 
-static void format_low_current_value(const char *text, char out[10]) {
-    uint8_t pos = 0;
-    uint8_t frac = 0;
-    uint8_t seen_dot = 0;
-
-    if (!text_is_numeric_reading(text)) {
-        ui_text_copy(out, text, 10);
-        return;
-    }
-
-    if (*text == '-') {
-        out[pos++] = *text++;
-    }
-
-    while (*text && pos < 9u) {
-        if (*text == '.') {
-            seen_dot = 1;
-            out[pos++] = *text++;
-            break;
-        }
-        out[pos++] = *text++;
-    }
-
-    if (!seen_dot && pos < 9u) {
-        out[pos++] = '.';
-    }
-
-    while (*text && frac < 4u && pos < 9u) {
-        if (*text >= '0' && *text <= '9') {
-            out[pos++] = *text;
-            ++frac;
-        }
-        ++text;
-    }
-    while (frac < 4u && pos < 9u) {
-        out[pos++] = '0';
-        ++frac;
-    }
-    out[pos] = 0;
-}
-
 static void dmm_stats_reset(void) {
     dmm_stats.valid = 0;
     dmm_stats.run.count = 0;
@@ -3362,7 +3459,8 @@ static void dmm_stats_update(void) {
     if (ui.mode != UI_MODE_DMM || dmm_hold_active) {
         return;
     }
-    if (!dmm_has_reading() || !dmm_value_is_numeric()) {
+    // A mode-switch placeholder is not a measurement.
+    if (!dmm_reading_is_real() || !dmm_value_is_numeric()) {
         dmm_stats_reset();
         return;
     }
@@ -3375,6 +3473,11 @@ static void dmm_stats_update(void) {
     }
     near_zero = dmm_stats_near_zero(sample);
 
+    uint8_t is_ac = dmm_reading_is_ac();
+    if (dmm_stats.is_ac != is_ac) {
+        dmm_stats_reset();
+        dmm_stats.is_ac = is_ac;
+    }
     if (near_zero) {
         if (dmm_stats.zero_count < DMM_STATS_ZERO_RESET_SAMPLES) {
             ++dmm_stats.zero_count;
@@ -3410,6 +3513,11 @@ static void dmm_stats_update(void) {
     }
 
     dmm_running_add(&dmm_stats.run, sample);
+}
+
+static void dmm_reset_statistics(void) {
+    dmm_stats_reset();
+    dmm_stats_update();
 }
 
 static uint8_t dmm_live_open_display(void) {
@@ -3452,13 +3560,6 @@ static const char *dmm_live_display_value(void) {
         int32_t rounded = (value + (value < 0 ? -step / 2 : step / 2)) / step;
         dmm_format_fixed(rounded, decimals, decimals, 0, converted);
         return converted;
-    }
-    if (dmm_low_current_mode()) {
-        if (!dmm_value_is_numeric()) {
-            return "";
-        }
-        format_low_current_value(dmm_value_text(), dmm_low_current_value);
-        return dmm_low_current_value;
     }
     return dmm_value_text();
 }
@@ -3583,9 +3684,13 @@ enum {
     DMM_STATUS_H = 22,
     DMM_CARD_Y = 26,
     DMM_CARD_H = 136,
+    DMM_VALUE_Y = DMM_CARD_Y + 27,
+    DMM_BAR_Y = DMM_CARD_Y + 113,
     DMM_TALL_H = 178,
     DMM_STATS_Y = 168,
     DMM_STATS_H = 36,
+    DMM_STAT_WIDTH = 98,
+    DMM_STAT_STEP = 103,
     DMM_KEYS_Y = 210,
     DMM_KEYS_H = 26,
 };
@@ -3844,15 +3949,16 @@ static int16_t dmm_draw_tag_left(int16_t x, uint16_t y, const char *icon, const 
 
 // In AUTO the title names what the meter detected, once it reports a reading.
 static const char *dmm_card_title(void) {
+    if (dmm_hold_active && dmm_hold_title) return dmm_hold_title;
     if (ui.dmm_mode != DMM_MODE_AUTO || !dmm_has_reading()) return dmm_mode_names[ui.dmm_mode];
-    return dmm_auto_title(dmm_unit_text(), dmm_value_text());
+    return dmm_auto_title(dmm_unit_text(), dmm_value_text(), dmm_reading_is_ac());
 }
 
-static void dmm_draw_card_header(uint16_t card_color, uint16_t title_color, uint8_t warning) {
+static void dmm_draw_card_header(const char *title, uint16_t card_color, uint8_t warning, uint8_t closed) {
     int16_t right = (int16_t)(DMM_X + DMM_W - 12);
     int16_t title_end;
 
-    title_end = gfx_text(DMM_IN_X, DMM_CARD_Y + 7, &font_medium, dmm_card_title(), title_color, card_color);
+    title_end = gfx_text(DMM_IN_X, DMM_CARD_Y + 7, &font_medium, title, D_SUB, card_color);
 
     if (dmm_hold_active) {
         dmm_draw_pill_icon(right, DMM_CARD_Y + 8, ICON_PAUSE_SM, "HOLD", D_TEXT, D_BG, card_color, &right); // amber means CAUTION
@@ -3875,13 +3981,10 @@ static void dmm_draw_card_header(uint16_t card_color, uint16_t title_color, uint
             dmm_icon(x, DMM_CARD_Y + 8, ICON_PLUG_SM, D_AMBER, card_color);
             gfx_text((int16_t)(x + 15), DMM_CARD_Y + 9, &font_small, label, D_AMBER, card_color);
         }
-    } else if (ui.dmm_mode == DMM_MODE_DIODE && !dmm_hold_active && dmm_has_reading()) {
-        // Continuity state: a small tag; the reading itself stays the big number.
+    } else if (closed) {
+        // An open circuit already reads OL.
         int16_t x = (int16_t)(title_end + 8);
-        // Only the closed state gets a tag: an open circuit already reads OL.
-        if (dmm_diode_continuity_active()) {
-            dmm_draw_tag_left(x, DMM_CARD_Y + 8, 0, "CLOSED", D_GREEN, D_BG, card_color);
-        }
+        dmm_draw_tag_left(x, DMM_CARD_Y + 8, 0, "CLOSED", D_GREEN, D_BG, card_color);
     }
 }
 
@@ -3919,25 +4022,41 @@ static uint16_t dmm_bar_length(uint32_t magnitude, uint32_t full_scale, uint16_t
 // Bar graph of the reading against the meter's current range. Positive
 // readings fill from the left on a 0..range axis, negative ones from the
 // right on a -range..0 axis. In REL the bar is centred on zero.
-static void dmm_draw_bar(const char *value, const char *unit, uint16_t card_color, uint16_t fill_color) {
-    enum { BAR_Y = DMM_CARD_Y + 113, LABEL_Y = DMM_CARD_Y + 120 };
+typedef struct {
+    int32_t scale;
+    uint16_t length;
+    uint8_t negative;
+} dmm_bar_readout_t;
+
+static dmm_bar_readout_t dmm_bar_readout(const char *value) {
+    dmm_bar_readout_t bar = {0};
     uint8_t decimals = dmm_stat_decimals();
     int32_t fs = dmm_range_full_scale(decimals);
     int32_t v = 0;
-    int32_t mag;
+
+    if (!fs || !dmm_text_is_number(value) || !parse_fixed_decimal(value[0] == '+' ? value + 1 : value, decimals, &v)) {
+        return bar;
+    }
+    bar.scale = fs;
+    bar.negative = v < 0;
+    bar.length = dmm_bar_length((uint32_t)(v < 0 ? -v : v), fs, dmm_rel_active ? DMM_IN_W / 2u : DMM_IN_W);
+    return bar;
+}
+
+static void dmm_draw_bar(dmm_bar_readout_t bar, const char *unit, uint16_t card_color, uint16_t fill_color) {
+    enum { BAR_Y = DMM_BAR_Y, LABEL_Y = DMM_BAR_Y + 7 };
+    uint8_t decimals = dmm_stat_decimals();
+    int32_t fs = bar.scale;
+    uint16_t len = bar.length;
     char label[24];
 
     gfx_round_rect(DMM_IN_X, BAR_Y, DMM_IN_W, 6, 3, D_TRACK, card_color);
-    if (!fs || !dmm_text_is_number(value) || !parse_fixed_decimal(value[0] == '+' ? value + 1 : value, decimals, &v)) {
-        return;
-    }
-    mag = v < 0 ? -v : v;
+    if (!fs) return;
 
     if (dmm_rel_active) {
         uint16_t half = DMM_IN_W / 2u;
-        uint16_t len = dmm_bar_length((uint32_t)mag, (uint32_t)fs, half);
         if (len) {
-            gfx_round_rect(v < 0 ? (uint16_t)(DMM_IN_X + half - len) : (uint16_t)(DMM_IN_X + half),
+            gfx_round_rect(bar.negative ? (uint16_t)(DMM_IN_X + half - len) : (uint16_t)(DMM_IN_X + half),
                            BAR_Y, len, 6, len < 6u ? 0u : 3u, fill_color, D_TRACK);
         }
         lcd_rect(DMM_IN_X + half - 1u, BAR_Y - 3u, 2, 12, D_TEXT);
@@ -3952,15 +4071,14 @@ static void dmm_draw_bar(const char *value, const char *unit, uint16_t card_colo
     }
 
     {
-        uint16_t len = dmm_bar_length((uint32_t)mag, (uint32_t)fs, DMM_IN_W);
         if (len) {
-            gfx_round_rect(v < 0 ? (uint16_t)(DMM_IN_X + DMM_IN_W - len) : DMM_IN_X, BAR_Y, len, 6,
+            gfx_round_rect(bar.negative ? (uint16_t)(DMM_IN_X + DMM_IN_W - len) : DMM_IN_X, BAR_Y, len, 6,
                            len < 6u ? 0u : 3u, fill_color, D_TRACK);
         }
         for (uint8_t i = 1; i < 4u; ++i) {
             lcd_rect((uint16_t)(DMM_IN_X + DMM_IN_W * i / 4u), BAR_Y + 8u, 1, 3, D_TRACK);
         }
-        if (v < 0) {
+        if (bar.negative) {
             dmm_bar_label(label, sizeof(label), "-", fs, decimals, unit);
             gfx_text(DMM_IN_X, LABEL_Y, &font_small, label, D_MUTED, card_color);
             gfx_text_right(DMM_IN_X + DMM_IN_W, LABEL_Y, &font_small, "0", D_MUTED, card_color);
@@ -3972,47 +4090,12 @@ static void dmm_draw_bar(const char *value, const char *unit, uint16_t card_colo
     }
 }
 
-static void dmm_draw_reading_card(void) {
-    enum { VALUE_Y = DMM_CARD_Y + 27 };
-    uint8_t warning = dmm_voltage_warning_level();
+static void dmm_draw_reading_value(const char *value, const char *unit, uint8_t warning, uint8_t closed) {
+    enum { VALUE_Y = DMM_VALUE_Y };
     uint16_t card = D_CARD;
-    const char *value = dmm_display_value();
-    const char *unit = dmm_unit_pretty(dmm_display_unit());
-    char signed_value[12];
-    uint8_t closed = (uint8_t)(ui.dmm_mode == DMM_MODE_DIODE && !dmm_hold_active && dmm_diode_continuity_active());
     uint16_t value_color = closed ? D_GREEN : dmm_value_color(warning);
     uint16_t unit_color = (warning || closed) ? value_color : D_ACCENT;
-    uint16_t bar_color = warning >= 2u ? D_RED : (warning ? D_AMBER : D_ACCENT);
     int16_t x;
-
-    gfx_round_rect(DMM_X, DMM_CARD_Y, DMM_W, DMM_CARD_H, 14, card, D_BG);
-    dmm_draw_card_header(card, D_SUB, warning);
-
-    // A relative reading is a difference: show its sign either way.
-    if (dmm_rel_active && dmm_text_is_number(value) && value[0] != '-') {
-        signed_value[0] = '+';
-        signed_value[1] = 0;
-        ui_text_append(signed_value, value, sizeof(signed_value));
-        value = signed_value;
-    }
-    // ...and with the meter's own precision, not the four decimals of the
-    // fixed-point difference.
-    if (dmm_rel_active && dmm_text_is_number(value)) {
-        uint8_t keep = dmm_text_decimals(dmm_rel_ref_value);
-        uint8_t has = dmm_text_decimals(value);
-        if (value != signed_value) {
-            ui_text_copy(signed_value, value, sizeof(signed_value));
-            value = signed_value;
-        }
-        if (has > keep) {
-            uint8_t len = 0;
-            while (signed_value[len]) {
-                ++len;
-            }
-            len = (uint8_t)(len - (has - keep) - (keep ? 0u : 1u));
-            signed_value[len] = 0;
-        }
-    }
 
     if (!value[0] || ui_text_equal(value, "-----")) {
         // Waiting for the first reading.
@@ -4039,32 +4122,87 @@ static void dmm_draw_reading_card(void) {
         }
     }
 
-    // A temperature has no meaningful "fraction of range".
-    if (!dmm_is_temperature(ui.dmm_mode)) {
-        dmm_draw_bar(value, unit, card, bar_color);
+}
+
+typedef struct {
+    const char *title;
+    dmm_bar_readout_t bar;
+    char value[12], unit[6], stats[3][12];
+    uint8_t mode, flags, warning, closed, live;
+} dmm_readout_t;
+
+enum {
+    DMM_DRAW_HEADER = 1u,
+    DMM_DRAW_VALUE = 2u,
+    DMM_DRAW_BAR = 4u,
+    DMM_DRAW_CARD = 7u,
+    DMM_DRAW_STAT = 8u,
+};
+
+static dmm_readout_t dmm_readouts[2];
+static uint8_t dmm_painted_slot, dmm_painted_valid, dmm_damage;
+
+static void dmm_make_readout(dmm_readout_t *out) {
+    out->mode = ui.dmm_mode;
+    if (out->mode == DMM_MODE_LIVE) {
+        out->live = dmm_live_wire_detected();
+        return;
+    }
+    const char *value = dmm_display_value();
+    const char *unit = dmm_display_unit();
+    uint8_t valid = dmm_stats.valid && dmm_stats.mode == ui.dmm_mode &&
+                    ui_text_equal(dmm_stats.unit, unit) && dmm_text_is_number(value);
+    uint8_t shown = dmm_text_decimals(value);
+
+    out->title = dmm_card_title();
+    out->flags = dmm_hold_active | (dmm_rel_active << 1);
+    out->warning = dmm_voltage_warning_level();
+    out->closed = (uint8_t)(ui.dmm_mode == DMM_MODE_DIODE && !dmm_hold_active && dmm_diode_continuity_active());
+    ui_text_copy(out->unit, dmm_unit_pretty(unit), sizeof(out->unit));
+
+    // REL shows the sign of the difference and the precision of its reference.
+    uint8_t relative_number = dmm_rel_active && dmm_text_is_number(value);
+    uint8_t sign = relative_number && value[0] != '-';
+    if (sign) out->value[0] = '+';
+    ui_text_copy(out->value + sign, value, sizeof(out->value) - sign);
+    if (relative_number) {
+        uint8_t keep = dmm_text_decimals(dmm_rel_ref_value);
+        uint8_t has = dmm_text_decimals(out->value);
+        if (has > keep) {
+            out->value[scope_text_len(out->value) - (has - keep) - (keep == 0u)] = 0;
+        }
+    }
+    out->bar = dmm_is_temperature(ui.dmm_mode) ? (dmm_bar_readout_t){0} : dmm_bar_readout(out->value);
+
+    for (uint8_t i = 0; i < 3u; ++i) {
+        if (valid) {
+            int32_t v = i == 0u ? dmm_stats.run.min : (i == 1u ? dmm_running_mean(&dmm_stats.run) : dmm_stats.run.max);
+            dmm_format_fixed(v, dmm_stats.decimals, shown, 0, out->stats[i]);
+        } else {
+            ui_text_copy(out->stats[i], "--", sizeof(out->stats[i]));
+        }
     }
 }
 
-static void dmm_draw_stats(void) {
-    static const char *const labels[3] = {"MIN", "AVG", "MAX"};
-    const char *value = dmm_display_value();
-    uint8_t valid = dmm_stats.valid && dmm_stats.mode == ui.dmm_mode &&
-                    ui_text_equal(dmm_stats.unit, dmm_display_unit()) && dmm_text_is_number(value);
-    uint8_t shown = dmm_text_decimals(value);
-
-    for (uint8_t i = 0; i < 3u; ++i) {
-        uint16_t x = (uint16_t)(DMM_X + i * 103u);
-        char text[12];
-        gfx_round_rect(x, DMM_STATS_Y, 98, DMM_STATS_H, 10, D_CARD, D_BG);
-        gfx_text((int16_t)(x + 9u), DMM_STATS_Y + 4, &font_small, labels[i], D_MUTED, D_CARD);
-        if (valid) {
-            int32_t v = i == 0u ? dmm_stats.run.min : (i == 1u ? dmm_running_mean(&dmm_stats.run) : dmm_stats.run.max);
-            dmm_format_fixed(v, dmm_stats.decimals, shown, 0, text);
-            gfx_text((int16_t)(x + 9u), DMM_STATS_Y + 16, &font_medium, text, D_TEXT, D_CARD);
-        } else {
-            gfx_text((int16_t)(x + 9u), DMM_STATS_Y + 16, &font_medium, "--", D_MUTED, D_CARD);
-        }
+static void dmm_draw_reading_card(const dmm_readout_t *readout, uint8_t parts) {
+    gfx_round_rect(DMM_X, DMM_CARD_Y, DMM_W, DMM_CARD_H, 14, D_CARD, D_BG);
+    if (parts & DMM_DRAW_HEADER) dmm_draw_card_header(readout->title, D_CARD, readout->warning, readout->closed);
+    if (parts & DMM_DRAW_VALUE) {
+        dmm_draw_reading_value(readout->value, readout->unit, readout->warning, readout->closed);
     }
+    if ((parts & DMM_DRAW_BAR) && !dmm_is_temperature(readout->mode)) {
+        uint16_t bar_color = readout->warning >= 2u ? D_RED : (readout->warning ? D_AMBER : D_ACCENT);
+        dmm_draw_bar(readout->bar, readout->unit, D_CARD, bar_color);
+    }
+}
+
+static void dmm_draw_stat(uint8_t i, const char *value) {
+    static const char *const labels[3] = {"MIN", "AVG", "MAX"};
+    uint16_t x = (uint16_t)(DMM_X + i * DMM_STAT_STEP);
+    gfx_round_rect(x, DMM_STATS_Y, DMM_STAT_WIDTH, DMM_STATS_H, 10, D_CARD, D_BG);
+    gfx_text((int16_t)(x + 9u), DMM_STATS_Y + 4, &font_small, labels[i], D_MUTED, D_CARD);
+    gfx_text((int16_t)(x + 9u), DMM_STATS_Y + 16, &font_medium, value,
+             ui_text_equal(value, "--") ? D_MUTED : D_TEXT, D_CARD);
 }
 
 // Live wire: one tall card. Detected turns it red; the idle card says how
@@ -4087,16 +4225,16 @@ static void dmm_draw_live_card(uint8_t detected) {
     }
 }
 
-static void draw_dmm_immersive_panel(void) {
+static void draw_dmm_immersive_panel(const dmm_readout_t *readout) {
     lcd_rect(0, DMM_STATUS_H, LCD_WIDTH, DMM_KEYS_Y - DMM_STATUS_H - 2u, D_BG);
 
     if (ui.dmm_mode == DMM_MODE_LIVE) {
-        dmm_draw_live_card(dmm_live_wire_detected());
+        dmm_draw_live_card(readout->live);
         return;
     }
 
-    dmm_draw_reading_card();
-    dmm_draw_stats();
+    dmm_draw_reading_card(readout, DMM_DRAW_CARD);
+    for (uint8_t i = 0; i < 3u; ++i) dmm_draw_stat(i, readout->stats[i]);
 }
 
 static void dmm_draw_softkey_label(uint8_t mode, int16_t x, uint16_t fg, uint16_t fill) {
@@ -4184,15 +4322,11 @@ static void draw_dmm_softkeys(void) {
     }
 }
 
-static void draw_dmm(void) {
+static void draw_dmm(const dmm_readout_t *readout) {
     lcd_rect(0, 0, LCD_WIDTH, LCD_HEIGHT, D_BG);
     dmm_draw_status_bar();
-    draw_dmm_immersive_panel();
+    draw_dmm_immersive_panel(readout);
     draw_dmm_softkeys();
-}
-
-static void draw_dmm_immersive(void) {
-    draw_dmm();
 }
 
 static int16_t scope_sine(uint16_t phase) {
@@ -4252,23 +4386,15 @@ static void scope_trace_invalidate(void) {
     scope_trace_cache[1].valid = 0;
 }
 
-static uint32_t scope_isqrt_u32(uint32_t value) {
-    uint32_t root = 0;
-    uint32_t bit = 1ul << 30;
-
-    while (bit > value) {
-        bit >>= 2;
-    }
-    while (bit) {
-        if (value >= root + bit) {
-            value -= root + bit;
-            root = (root >> 1) + bit;
-        } else {
-            root >>= 1;
-        }
-        bit >>= 2;
-    }
-    return root;
+static float scope_sqrt(float x) {
+    if (x <= 0) return 0;
+#if defined(__arm__)
+    float v;
+    __asm__("vsqrt.f32 %0, %1" : "=t"(v) : "t"(x));
+    return v;
+#else
+    return __builtin_sqrtf(x);
+#endif
 }
 
 static uint8_t scope_measure_current_slot(void) {
@@ -4293,10 +4419,49 @@ static float scope_cal_probe_mv_per_code(uint8_t ch) {
     return scope_cal_mv_per_code[ch][scope_channel_range_index(ch)] * (scope_probe_x10[ch] ? 10 : 1);
 }
 
+#endif
+
 static int32_t scope_round_mv(float v) {
     return (int32_t)(v + (v < 0.0f ? -0.5f : 0.5f));
 }
+
+static float scope_scale_mv(uint8_t ch, uint8_t range) {
+    float probe = scope_probe_x10[ch] ? 10.0f : 1.0f;
+#if HW_TARGET_HW40
+    if (scope_cal_mv_per_code[ch][range]) return probe * scope_cal_mv_per_code[ch][range];
 #endif
+    return probe * SCOPE_ADC_MV_NUMERATOR / scope_vdiv_range_code[range];
+}
+
+static float scope_current_scale(uint8_t ch) {
+    return scope_scale_mv(ch, scope_channel_range_index(ch));
+}
+
+static float roll_code(uint8_t ch, uint16_t pos) {
+    uint8_t tag = roll_front.ranges[pos];
+    if (tag == SCOPE_ROLL_GAP) return SCOPE_NO_SAMPLE;
+    uint8_t r = (tag >> (4u * ch)) & 15u;
+    float code = (int)roll_front.raw[ch][pos] - 128;
+    if (r && r <= SCOPE_VDIV_COUNT && r - 1u != scope_channel_range_index(ch))
+        code *= scope_scale_mv(ch, r - 1u) / scope_current_scale(ch);
+    return code;
+}
+
+static uint8_t scope_adc_byte(float code) {
+    if (code == SCOPE_NO_SAMPLE) return 128;
+    if (code >= 127) return 255;
+    if (code <= -128) return 0;
+    return (uint8_t)(128 + scope_round_mv(code));
+}
+
+static uint8_t scope_slow_roll_raw_at(uint8_t ch, uint16_t i) {
+    return scope_adc_byte(roll_code(ch, roll_index(&roll_front, i)));
+}
+
+static int32_t roll_mv(uint8_t ch, uint16_t i) {
+    float code = roll_code(ch, roll_index(&roll_front, i));
+    return code == SCOPE_NO_SAMPLE ? 0 : scope_round_mv(code * scope_current_scale(ch));
+}
 
 static int32_t scope_counts_mv(uint8_t idx, int32_t delta_sum, uint16_t count) {
     if (idx >= 2u) idx = 0;
@@ -4318,143 +4483,165 @@ static int32_t scope_sample_mean_mv(uint8_t idx, uint32_t sum, uint16_t count) {
     return count ? scope_counts_mv(idx, (int32_t)sum - (int32_t)count * 128, count) : 0;
 }
 
-static void scope_measure_history_store(uint8_t min0,
-                                        uint8_t max0,
-                                        uint16_t rms0,
-                                        uint8_t min1,
-                                        uint8_t max1,
-                                        uint16_t rms1,
-                                        float freq0,
-                                        float freq1,
-                                        int32_t mean0,
-                                        int32_t mean1) {
-    scope_mean_mv[0] = mean0;
-    scope_mean_mv[1] = mean1;
-    if (!scope_measure_hist_ready) {
-        for (uint8_t i = 0; i < SCOPE_MEASURE_WINDOW; ++i) {
-            scope_measure_min_hist[0][i] = min0;
-            scope_measure_max_hist[0][i] = max0;
-            scope_measure_rms_hist[0][i] = rms0;
-            scope_measure_freq_hist[0][i] = freq0;
-            scope_measure_min_hist[1][i] = min1;
-            scope_measure_max_hist[1][i] = max1;
-            scope_measure_rms_hist[1][i] = rms1;
-            scope_measure_freq_hist[1][i] = freq1;
-            scope_measure_mean_hist[0][i] = mean0;
-            scope_measure_mean_hist[1][i] = mean1;
-        }
-        scope_measure_hist_pos = 1;
-        scope_measure_hist_ready = 1;
-        return;
-    }
+static uint8_t scope_live_filter(void) {
+    return ui.running && ui.scope_trigger_mode != SCOPE_TRIGGER_SINGLE &&
+           ui.scope_trigger_mode != SCOPE_TRIGGER_NORMAL && scope_safe_timebase() < 17u;
+}
 
-    scope_measure_min_hist[0][scope_measure_hist_pos] = min0;
-    scope_measure_max_hist[0][scope_measure_hist_pos] = max0;
-    scope_measure_rms_hist[0][scope_measure_hist_pos] = rms0;
-    scope_measure_freq_hist[0][scope_measure_hist_pos] = freq0;
-    scope_measure_min_hist[1][scope_measure_hist_pos] = min1;
-    scope_measure_max_hist[1][scope_measure_hist_pos] = max1;
-    scope_measure_rms_hist[1][scope_measure_hist_pos] = rms1;
-    scope_measure_freq_hist[1][scope_measure_hist_pos] = freq1;
-    scope_measure_mean_hist[0][scope_measure_hist_pos] = mean0;
-    scope_measure_mean_hist[1][scope_measure_hist_pos] = mean1;
-    ++scope_measure_hist_pos;
-    if (scope_measure_hist_pos >= SCOPE_MEASURE_WINDOW) {
-        scope_measure_hist_pos = 0;
+// Smooth the live readout, not the record. Bypass the filter on steps,
+// saturated records, triggered shots and slow, already averaged traces.
+static void scope_measure_history_store(const float freq[2]) {
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        const scope_levels_t *s = &scope_levels[ch];
+        float d = s->mean - scope_smooth_mean[ch];
+        float power = s->mean_square - scope_smooth_square[ch];
+        float limit = 2.0f + (s->max - s->min) * 0.05f;
+        if (!scope_measure_hist_ready || !scope_live_filter() || s->high_clip || s->low_clip ||
+            d*d > limit*limit || __builtin_fabsf(power) > 4.0f + 0.15f*s->mean_square) {
+            scope_smooth_mean[ch] = s->mean;
+            scope_smooth_square[ch] = s->mean_square;
+        } else {
+            scope_smooth_mean[ch] += d * 0.2f;
+            scope_smooth_square[ch] += power * 0.2f;
+        }
+        if (!scope_measure_hist_ready)
+            for (unsigned i = 0; i < SCOPE_MEASURE_WINDOW; ++i)
+                scope_measure_freq_hist[ch][i] = freq[ch];
+        scope_measure_freq_hist[ch][scope_measure_hist_pos] = freq[ch];
     }
+    scope_measure_hist_pos = (scope_measure_hist_pos + 1u) % SCOPE_MEASURE_WINDOW;
+    scope_measure_hist_ready = 1;
+}
+
+typedef struct {
+    uint32_t sum, squares;
+    uint8_t min, max;
+} scope_raw_stats_t;
+
+static inline void scope_accumulate_raw(scope_raw_stats_t *s, uint8_t raw) {
+    if (raw < s->min) s->min = raw;
+    if (raw > s->max) s->max = raw;
+    int32_t delta = (int32_t)raw - 128;
+    s->sum += raw;
+    s->squares += (uint32_t)(delta * delta);
+}
+
+static scope_signal_t scope_signal(unsigned ch, uint16_t start, uint16_t count, uint8_t roll) {
+    return (scope_signal_t){
+        .raw = roll ? 0 : scope_samples + scope_raw_index(0, ch),
+        .roll = roll ? scope_roll_codes[ch] : 0, .start = start, .count = count,
+#if LEGACY_RING_TRIGGER
+        .mono = scope_record_channel != 0,
+#endif
+    };
+}
+
+static float scope_period_hz(float samples) {
+    return samples > 0 ? 1.0e9f / (samples * scope_sample_interval_ns()) : 0;
+}
+
+static uint8_t scope_need_transitions(uint8_t ch) {
+    return scope_measure_visible && (scope_measure_enabled_for(ch, SCOPE_MEASURE_RISE) ||
+                                      scope_measure_enabled_for(ch, SCOPE_MEASURE_FALL));
+}
+
+static float scope_measure_window_frequency(uint8_t ch) {
+    uint8_t bit = 1u << ch;
+    uint8_t transitions = scope_need_transitions(ch);
+    if (!(scope_freq_window.known & bit) || (transitions && !(scope_freq_window.transitions & bit))) {
+        scope_signal_t s = scope_signal(ch, scope_freq_window.start, scope_freq_window.count, scope_freq_window.roll);
+        scope_record_edges[ch] = scope_edges(s, &scope_levels[ch], transitions);
+        scope_freq_window.known |= bit;
+        if (transitions) scope_freq_window.transitions |= bit;
+    }
+    return scope_period_hz(scope_record_edges[ch].period);
+}
+
+static scope_levels_t scope_raw_levels(const scope_raw_stats_t *s, uint16_t count) {
+    if (!count) return (scope_levels_t){0};
+    return (scope_levels_t){(int)s->min - 128, (int)s->max - 128,
+        (float)((int32_t)s->sum - 128 * count) / count, (float)s->squares / count,
+        count, s->min == 0, s->max == 255};
+}
+
+static scope_levels_t scope_roll_levels(uint8_t ch, uint16_t start, uint16_t count) {
+    scope_levels_t m = {0};
+    for (unsigned i = start; i < start + count; ++i) {
+        float v = scope_roll_codes[ch][i];
+        if (v == SCOPE_NO_SAMPLE) continue;
+        uint8_t raw = roll_front.raw[ch][roll_index(&roll_front, i)];
+        if (!m.count || v < m.min) m.min = v;
+        if (!m.count || v > m.max) m.max = v;
+        m.low_clip |= raw == 0;
+        m.high_clip |= raw == 255;
+        m.mean += v;
+        m.mean_square += v*v;
+        ++m.count;
+    }
+    if (m.count) {
+        m.mean /= m.count;
+        m.mean_square /= m.count;
+    }
+    return m;
+}
+
+static void scope_collect_stats(uint16_t start, uint16_t count, uint8_t roll) {
+    scope_raw_stats_t stats[2] = {{.min = 255}, {.min = 255}};
+    const uint8_t *ch0 = scope_samples + scope_raw_index(start, 0);
+    const uint8_t *ch1 = scope_samples + scope_raw_index(start, 1);
+    uint8_t channels = count ? (scope_ch_enabled[0] | (scope_ch_enabled[1] << 1)) : 0;
+    if (scope_record_channel) channels &= scope_record_channel;
+    if (roll) {
+        for (uint8_t ch = 0; ch < 2u; ++ch) {
+            if (!(channels & (1u << ch))) continue;
+            for (uint16_t i = 0; i < count; ++i)
+                scope_roll_codes[ch][i] = roll_code(ch, roll_index(&roll_front, i));
+        }
+    } else if (channels == 3u) {
+        for (uint16_t i = 0; i < count; ++i) {
+            scope_accumulate_raw(&stats[0], ch0[i * 2u]);
+            scope_accumulate_raw(&stats[1], ch1[i * 2u]);
+        }
+    } else if (channels) {
+        scope_raw_stats_t *s = &stats[channels == 2u];
+        const uint8_t *raw = channels == 2u ? ch1 : ch0;
+        for (uint16_t i = 0; i < count; ++i) scope_accumulate_raw(s, raw[i * scope_stride()]);
+    }
+    scope_freq_window.start = start;
+    scope_freq_window.count = count;
+    scope_freq_window.roll = roll;
+    scope_gate_known = 0;
+    scope_freq_window.known = scope_freq_window.transitions = 0;
+    uint8_t stream = scope_stream_active && usb_cdc_is_configured();
+    float freq[2] = {0};
+    for (uint8_t ch = 0; ch < 2u; ++ch) {
+        scope_levels_t *m = &scope_levels[ch];
+        if (!(channels & (1u << ch))) {
+            *m = (scope_levels_t){0};
+            scope_min_raw[ch] = scope_max_raw[ch] = scope_avg_raw[ch] = 128;
+            scope_mean_mv[ch] = 0;
+            continue;
+        }
+        *m = roll ? scope_roll_levels(ch, 0, count) : scope_raw_levels(&stats[ch], count);
+        scope_min_raw[ch] = scope_adc_byte(m->min);
+        scope_max_raw[ch] = scope_adc_byte(m->max);
+        scope_avg_raw[ch] = roll ? scope_adc_byte(m->mean) : stats[ch].sum / count;
+        scope_mean_mv[ch] = roll ? scope_round_mv(m->mean * scope_current_scale(ch)) :
+                            scope_sample_mean_mv(ch, stats[ch].sum, count);
+        uint16_t timing = scope_measure_mask[ch] & ~(scope_measure_bit(SCOPE_MEASURE_AC_RMS) |
+                          (scope_measure_bit(SCOPE_MEASURE_FREQ) - 1u));
+        if (!scope_frame_peak && (stream || (scope_measure_visible && scope_measure_gate == MEAS_RECORD && timing)))
+            freq[ch] = scope_measure_window_frequency(ch);
+    }
+    if (scope_frame_peak) scope_measure_hist_ready = 0;
+    else scope_measure_history_store(freq);
 }
 
 static void scope_compute_stats(void) {
-    uint32_t sum0 = 0;
-    uint32_t sum1 = 0;
-    uint32_t sq0 = 0;
-    uint32_t sq1 = 0;
-    uint8_t min0 = 255;
-    uint8_t min1 = 255;
-    uint8_t max0 = 0;
-    uint8_t max1 = 0;
-    uint16_t start = scope_safe_timebase() < 21u ? SCOPE_CAPTURE_GUARD : 0u;
-    uint16_t end = scope_safe_timebase() < 21u ? SCOPE_CAPTURE_VALID_END : SCOPE_VISIBLE_SAMPLE_COUNT;
-    uint16_t count = 0;
-
-    if (end > SCOPE_SAMPLE_COUNT) {
-        end = SCOPE_SAMPLE_COUNT;
-    }
-    if (start >= end) {
-        start = 0;
-        end = SCOPE_SAMPLE_COUNT;
-    }
-    count = (uint16_t)(end - start);
-
-#if HW_TARGET_HW40 && HW4_CH2_RAW_USB
-    uint16_t min_pos = start, max_pos = start;
-#endif
-    for (uint16_t i = start; i < end; ++i) {
-        uint8_t s0 = scope_samples[(uint16_t)(i * 2u)];
-        uint8_t s1 = scope_samples[(uint16_t)(i * 2u + 1u)];
-
-        if (s0 < min0) {
-            min0 = s0;
-        }
-        if (s0 > max0) {
-            max0 = s0;
-        }
-        if (s1 < min1) {
-            min1 = s1;
-#if HW_TARGET_HW40 && HW4_CH2_RAW_USB
-            min_pos = i;
-#endif
-        }
-        if (s1 > max1) {
-            max1 = s1;
-#if HW_TARGET_HW40 && HW4_CH2_RAW_USB
-            max_pos = i;
-#endif
-        }
-        sum0 += s0;
-        sum1 += s1;
-        int16_t d0 = (int16_t)s0 - 128;
-        int16_t d1 = (int16_t)s1 - 128;
-        sq0 += (uint32_t)(d0 * d0);
-        sq1 += (uint32_t)(d1 * d1);
-    }
-
-    if (!scope_ch_enabled[0]) {
-        min0 = 128;
-        max0 = 128;
-        sum0 = (uint32_t)count * 128u;
-        sq0 = 0;
-    }
-    if (!scope_ch_enabled[1]) {
-        min1 = 128;
-        max1 = 128;
-        sum1 = (uint32_t)count * 128u;
-        sq1 = 0;
-    }
-
-    scope_min_raw[0] = min0;
-    scope_min_raw[1] = min1;
-#if HW_TARGET_HW40 && HW4_CH2_RAW_USB
-    ch2_min_pos = min_pos;
-    ch2_max_pos = max_pos;
-    ch2_raw_timebase = scope_ch_enabled[1] ? scope_safe_timebase() : UINT8_MAX;
-#endif
-    scope_max_raw[0] = max0;
-    scope_max_raw[1] = max1;
-    scope_avg_raw[0] = (uint8_t)(sum0 / count);
-    scope_avg_raw[1] = (uint8_t)(sum1 / count);
-    scope_sq_sum_raw[0] = sq0;
-    scope_sq_sum_raw[1] = sq1;
-    scope_measure_history_store(min0,
-                                max0,
-                                (uint16_t)scope_isqrt_u32((sq0 + count / 2u) / count),
-                                min1,
-                                max1,
-                                (uint16_t)scope_isqrt_u32((sq1 + count / 2u) / count),
-                                scope_ch_enabled[0] ? scope_estimate_freq_hz_window(0, start, end, min0, max0) : 0,
-                                scope_ch_enabled[1] ? scope_estimate_freq_hz_window(1, start, end, min1, max1) : 0,
-                                scope_sample_mean_mv(0, sum0, count),
-                                scope_sample_mean_mv(1, sum1, count));
+    uint8_t timebase = scope_safe_timebase();
+    uint16_t start = timebase < 21u ? SCOPE_CAPTURE_GUARD : 0u;
+    uint16_t end = timebase < 21u ? scope_record_count() - SCOPE_CAPTURE_GUARD : SCOPE_VISIBLE_SAMPLE_COUNT;
+    scope_collect_stats(start, end - start, 0);
 }
 
 static uint16_t scope_slow_roll_interval_ms(void) {
@@ -4481,71 +4668,7 @@ static uint16_t scope_frame_interval_ms(void) {
 }
 
 static void scope_slow_roll_update_stats(void) {
-    uint32_t sum0 = 0;
-    uint32_t sum1 = 0;
-    uint32_t sq0 = 0;
-    uint32_t sq1 = 0;
-    uint8_t min0 = 255;
-    uint8_t min1 = 255;
-    uint8_t max0 = 0;
-    uint8_t max1 = 0;
-    uint16_t count = scope_slow_roll_count ? scope_slow_roll_count : 1u;
-
-    for (uint16_t i = 0; i < count; ++i) {
-        uint8_t s0 = scope_slow_roll_raw_at(0, i);
-        uint8_t s1 = scope_slow_roll_raw_at(1, i);
-        int16_t d0 = (int16_t)s0 - 128;
-        int16_t d1 = (int16_t)s1 - 128;
-
-        if (s0 < min0) {
-            min0 = s0;
-        }
-        if (s0 > max0) {
-            max0 = s0;
-        }
-        if (s1 < min1) {
-            min1 = s1;
-        }
-        if (s1 > max1) {
-            max1 = s1;
-        }
-        sum0 += s0;
-        sum1 += s1;
-        sq0 += (uint32_t)(d0 * d0);
-        sq1 += (uint32_t)(d1 * d1);
-    }
-
-    if (!scope_ch_enabled[0]) {
-        min0 = 128;
-        max0 = 128;
-        sum0 = (uint32_t)count * 128u;
-        sq0 = 0;
-    }
-    if (!scope_ch_enabled[1]) {
-        min1 = 128;
-        max1 = 128;
-        sum1 = (uint32_t)count * 128u;
-        sq1 = 0;
-    }
-
-    scope_min_raw[0] = min0;
-    scope_min_raw[1] = min1;
-    scope_max_raw[0] = max0;
-    scope_max_raw[1] = max1;
-    scope_avg_raw[0] = (uint8_t)(sum0 / count);
-    scope_avg_raw[1] = (uint8_t)(sum1 / count);
-    scope_sq_sum_raw[0] = sq0;
-    scope_sq_sum_raw[1] = sq1;
-    scope_measure_history_store(min0,
-                                max0,
-                                (uint16_t)scope_isqrt_u32((sq0 + count / 2u) / count),
-                                min1,
-                                max1,
-                                (uint16_t)scope_isqrt_u32((sq1 + count / 2u) / count),
-                                scope_ch_enabled[0] ? scope_estimate_freq_hz(scope_slow_roll_raw[0],count,1,min0,max0) : 0,
-                                scope_ch_enabled[1] ? scope_estimate_freq_hz(scope_slow_roll_raw[1],count,1,min1,max1) : 0,
-                                scope_sample_mean_mv(0, sum0, count),
-                                scope_sample_mean_mv(1, sum1, count));
+    scope_collect_stats(0, scope_slow_roll_count, 1);
 }
 
 static uint8_t scope_trigger_crossed(uint8_t prev, uint8_t cur) {
@@ -4557,59 +4680,86 @@ static uint8_t scope_trigger_crossed(uint8_t prev, uint8_t cur) {
     return prev <= level && cur > level;
 }
 
-static uint8_t scope_slow_roll_find_trigger(uint16_t count, uint16_t new_points, uint16_t *hit_index) {
-    uint8_t src = scope_trigger_source_index();
-    uint16_t start;
-
-    if (!hit_index ||
-        ui.scope_display != SCOPE_DISPLAY_YT ||
-        !scope_ch_enabled[src] ||
-        count < 2u ||
-        !new_points) {
-        return 0;
-    }
-    if (new_points >= count) {
-        start = 1u;
+static void roll_append(scope_roll_record_t *record, const scope_roll_point_t *point) {
+    uint16_t at = roll_index(record, record->count);
+    record->raw[0][at] = point->raw[0];
+    record->raw[1][at] = point->raw[1];
+    record->ranges[at] = point->ranges;
+    if (record->count == SCOPE_SLOW_ROLL_MAX_POINTS) {
+        record->first = roll_index(record, 1u);
     } else {
-        start = (uint16_t)(count - new_points);
-        if (!start) {
-            start = 1u;
+        ++record->count;
+    }
+}
+
+// Test each adjacent pair exactly once, including across a timer batch.
+// A range change or missed tick must never look like a signal edge.
+static uint8_t roll_capture_triggered(const scope_roll_point_t *point) {
+    uint8_t src = scope_trigger_source_index();
+    if (scope_roll_trigger_pending) {
+        --scope_roll_post_left;
+    } else if (roll_pending.count && scope_ch_enabled[src] && point->ranges != SCOPE_ROLL_GAP) {
+        uint16_t prev = roll_index(&roll_pending, roll_pending.count - 1u);
+        if (roll_pending.ranges[prev] == point->ranges &&
+            scope_trigger_crossed(roll_pending.raw[src][prev], point->raw[src])) {
+            scope_roll_trigger_pending = 1;
+            scope_roll_post_left = SCOPE_SLOW_ROLL_MAX_POINTS - 1u - scope_trigger_screen_sample_pos();
         }
     }
-    for (uint16_t i = start; i < count; ++i) {
-        if (scope_trigger_crossed(scope_slow_roll_raw_at(src, (uint16_t)(i - 1u)),
-                                  scope_slow_roll_raw_at(src, i))) {
-            *hit_index = i;
-            return 1;
+    roll_append(&roll_pending, point);
+    if (!scope_roll_trigger_pending || scope_roll_post_left) return 0;
+    scope_roll_trigger_pending = 0;
+    // Publish only at the exact last post-trigger sample. Leave any later
+    // points in the FIFO for the next record, including for a right-edge hit.
+    roll_front.first = 0;
+    roll_front.count = roll_pending.count;
+    for (uint16_t i = 0; i < roll_front.count; ++i) {
+        uint16_t p = roll_index(&roll_pending, i);
+        roll_front.raw[0][i] = roll_pending.raw[0][p];
+        roll_front.raw[1][i] = roll_pending.raw[1][p];
+        roll_front.ranges[i] = roll_pending.ranges[p];
+    }
+    scope_roll_display_offset = SCOPE_SLOW_ROLL_MAX_POINTS - roll_front.count;
+    if (ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE) {
+        ui.running = 0;
+        scope_hw_slow_stop();
+    }
+    return 1;
+}
+
+static uint8_t scope_roll_poll(void) {
+    if (scope_slow_roll_timebase != scope_safe_timebase()) {
+        scope_slow_roll_reset();
+        scope_hw_slow_start(ui.scope_timebase);
+    }
+    uint8_t triggered = !scope_auto_channel_mask &&
+        (ui.scope_trigger_mode == SCOPE_TRIGGER_NORMAL || ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE);
+    if (!triggered) scope_roll_trigger_reset();
+    scope_roll_point_t point;
+    uint16_t added = 0;
+    uint8_t published = 0;
+    while (added < SCOPE_SLOW_ROLL_MAX_POINTS && scope_hw_slow_take(&point)) {
+        ++added;
+        if (triggered) {
+            if (!roll_capture_triggered(&point)) continue;
+            published = 1;
+            break;
         }
+        roll_append(&roll_front, &point);
+        scope_roll_display_offset = 0;
     }
-    return 0;
-}
-
-static uint16_t scope_slow_roll_index_seq(uint16_t hw_seq, uint16_t count, uint16_t index) {
-    return (uint16_t)(hw_seq - count + 1u + index);
-}
-
-static uint8_t scope_seq_reached(uint16_t current, uint16_t target) {
-    return (int16_t)(current - target) >= 0;
-}
-
-static uint8_t scope_slow_roll_seq_index(uint16_t sample_seq,
-                                         uint16_t hw_seq,
-                                         uint16_t count,
-                                         uint16_t *index) {
-    uint16_t oldest;
-    uint16_t delta;
-
-    if (!index || !count) {
-        return 0;
-    }
-    oldest = (uint16_t)(hw_seq - count + 1u);
-    delta = (uint16_t)(sample_seq - oldest);
-    if (delta >= count) {
-        return 0;
-    }
-    *index = delta;
+    if (!added || (triggered && !published)) return 0;
+    scope_slow_roll_seq += triggered ? SCOPE_SLOW_ROLL_MAX_POINTS : added;
+#if LEGACY_RING_TRIGGER
+    scope_frame_peak = 0;
+#endif
+    scope_frame_valid = 1;
+    ++scope_frame_id;
+    scope_trigger_locked = 0;
+    scope_trigger_offset = 0;
+    scope_slow_roll_update_stats();
+    scope_auto_channel_service();
+    scope_trace_invalidate();
     return 1;
 }
 
@@ -4620,7 +4770,7 @@ static uint8_t scope_find_trigger_offset(const uint8_t *samples, uint16_t *offse
     scope_window_margins_t margins = scope_window_margins();
     // Both samples of a crossing and the entire resulting viewport must be valid.
     uint16_t first = margins.left + (trigger_screen_pos ? trigger_screen_pos : 1u);
-    uint16_t last = (uint16_t)(SCOPE_SAMPLE_COUNT - visible_samples + trigger_screen_pos - margins.right);
+    uint16_t last = (uint16_t)(scope_record_count() - visible_samples + trigger_screen_pos - margins.right);
 
     if (!samples || !offset ||
         ui.scope_display != SCOPE_DISPLAY_YT ||
@@ -4629,8 +4779,8 @@ static uint8_t scope_find_trigger_offset(const uint8_t *samples, uint16_t *offse
     }
 
     for (uint16_t i = first; i <= last; ++i) {
-        uint8_t prev = samples[(uint16_t)((i - 1u) * 2u + src)];
-        uint8_t cur = samples[(uint16_t)(i * 2u + src)];
+        uint8_t prev = samples[scope_raw_index(i - 1u, src)];
+        uint8_t cur = samples[scope_raw_index(i, src)];
         if (scope_trigger_crossed(prev, cur)) {
             *offset = (uint16_t)(i - trigger_screen_pos);
             return 1;
@@ -4639,13 +4789,29 @@ static uint8_t scope_find_trigger_offset(const uint8_t *samples, uint16_t *offse
     return 0;
 }
 
-static void scope_copy_capture_samples(void) {
-    uint32_t *dst = (uint32_t *)(void *)scope_samples;
-    const uint32_t *src = (const uint32_t *)(const void *)scope_capture_samples;
+static void scope_publish_capture(void) {
+    scope_front ^= 1u;
+}
 
-    for (uint16_t i = 0; i < (uint16_t)(SCOPE_SAMPLE_BYTES / 4u); ++i) {
-        dst[i] = src[i];
+static uint16_t scope_trigger_anchor(void) {
+    // Software triggering returns the window start; the ring returns the edge.
+    return scope_trigger_offset + (LEGACY_RING_TRIGGER ? 0u : scope_trigger_screen_sample_pos());
+}
+
+// Latch the crossing with the record. A hardware trigger alone does not
+// guarantee that the decimated samples still straddle the threshold.
+static int32_t scope_crossing_time(uint16_t anchor) {
+    uint16_t guard = scope_yt_capture_guard();
+    if (anchor <= guard || anchor >= scope_record_count() - guard) return -1;
+    const uint8_t *p = scope_samples + scope_raw_index(anchor, scope_trigger_source_index());
+    int span = p[0] - p[-(int)scope_stride()];
+    int past = p[0] - ui.scope_trigger_level;
+    if (ui.scope_trigger_edge) {
+        span = -span;
+        past = -past;
     }
+    if (span <= 0 || past < 0 || past > span) return -1;
+    return anchor * SCOPE_PHASE_ONE - (past * SCOPE_PHASE_ONE + span / 2) / span;
 }
 
 // Fork (from u17): frame averaging. Frames are aligned on the trigger point
@@ -4739,11 +4905,6 @@ static void scope_auto_sweep_arm(uint32_t now) {
 }
 
 #if LEGACY_RING_TRIGGER
-#if SCOPE_RATE_PROBE
-static uint32_t ring_bench_pass, ring_bench_miss;
-static uint16_t ring_bench_drawn_shot;
-static uint32_t ring_bench_shot_pixels;
-#endif
 static uint8_t scope_ring_use_edge(void) {
     return ui.scope_display == SCOPE_DISPLAY_YT && ui.scope_trigger_mode != SCOPE_TRIGGER_FREE &&
            scope_ch_enabled[scope_trigger_source_index()] && !scope_auto_zero_active &&
@@ -4751,23 +4912,26 @@ static uint8_t scope_ring_use_edge(void) {
 }
 
 static uint8_t scope_ring_select(uint8_t forced) {
-    return scope_hw_ring_select(scope_trigger_source_index(), ui.scope_trigger_level,
-                                ui.scope_trigger_edge, forced);
+    uint8_t source = scope_record_channel ? scope_record_channel - 1u : scope_trigger_source_index();
+    return scope_hw_ring_select(source, ui.scope_trigger_level, ui.scope_trigger_edge,
+                                forced, scope_peak_active(), scope_record_channel != 0);
 }
 
-static uint16_t scope_ring_anchor(const uint8_t *p) {
-    enum { MID = SCOPE_SAMPLE_COUNT / 2, RADIUS = 32 };
-    uint16_t best = MID, dist = RADIUS + 1;
-    p += scope_trigger_source_index();
-    for (unsigned i = MID-RADIUS; i <= MID+RADIUS; ++i) {
-        uint8_t a = p[2*(i-1)] >= ui.scope_trigger_level, b = p[2*i] >= ui.scope_trigger_level;
-        unsigned d = i < MID ? MID-i : i-MID;
+static uint16_t scope_ring_anchor(const uint8_t *p, uint8_t peak) {
+    const unsigned mid = scope_record_count() / 2u;
+    const unsigned radius = SCOPE_RING_RADIUS * (scope_record_channel ? 2u : 1u);
+    uint16_t best = mid, dist = radius + 1u;
+    p += scope_raw_index(0, scope_trigger_source_index());
+    // In Peak Detect, compare successive maxima for a rising edge, minima
+    // for a falling one. Never treat the order within a bin as an edge.
+    unsigned stride = peak ? 2u : 1u;
+    if (peak && !ui.scope_trigger_edge) p += 2;
+    for (unsigned i = mid-radius; i <= mid+radius; i += stride) {
+        uint8_t a = p[scope_stride()*(i-stride)] >= ui.scope_trigger_level;
+        uint8_t b = p[scope_stride()*i] >= ui.scope_trigger_level;
+        unsigned d = i < mid ? mid-i : i-mid;
         if (a != b && a == ui.scope_trigger_edge && d < dist) { best = i; dist = d; }
     }
-#if SCOPE_RATE_PROBE
-    if (dist <= RADIUS) ++ring_bench_pass;
-    else ++ring_bench_miss;
-#endif
     return best; // A decimated record need not contain the physical edge.
 }
 #endif
@@ -4800,6 +4964,29 @@ static uint8_t scope_trigger_accepts_capture(uint8_t found, uint32_t now) {
     return found;
 }
 
+static uint32_t scope_rearm_block(void) {
+    scope_hw_arm();
+#if HW_TARGET_HW40
+    uint8_t pause_ms = scope_hw4_post_arm_ms(scope_timebase_unit_ns_value());
+    if (pause_ms) return scope_hw4_wait_ms(pause_ms);
+#endif
+    return 0;
+}
+
+#if LEGACY_RING_TRIGGER && SCOPE_HW_CAPTURE
+// Start the DMA between UI ticks, never into the bank that is being displayed.
+uint8_t ui_scope_idle(void) {
+    if (!SCOPE_UI_SAFE_STUB && ui.mode == UI_MODE_SCOPE && ui.running &&
+        ui.overlay == UI_OVERLAY_NONE && !scope_slow_roll_active() &&
+        !scope_auto_zero_active && !bode_is_sweeping) {
+        return scope_hw_prefetch(scope_capture_samples) && scope_live_ring();
+    } else {
+        fpga_capture_discard();
+    }
+    return 0;
+}
+#endif
+
 static uint8_t scope_poll_frame(uint8_t *arm_after_render) {
     *arm_after_render = 0;
     scope_auto_timeout_service();
@@ -4815,83 +5002,13 @@ static uint8_t scope_poll_frame(uint8_t *arm_after_render) {
 
     uint16_t trigger_offset = 0;
     uint8_t trigger_found;
-    uint8_t slow_roll = scope_slow_roll_active();
-
-    if (slow_roll) {
-        uint16_t hw_count = 0;
-        uint16_t hw_seq = 0;
-        uint8_t timebase_changed = scope_slow_roll_timebase != scope_safe_timebase();
-        uint16_t prev_seq = scope_slow_roll_seq;
-        uint16_t new_points = 0;
-        uint16_t hit_index = 0;
-        uint8_t trigger_found = 0;
-
-        if (timebase_changed) {
-            scope_slow_roll_reset();
-            prev_seq = scope_slow_roll_seq;
-            scope_hw_slow_start(ui.scope_timebase);
-        }
-        hw_seq = prev_seq;
-        if (!scope_hw_slow_snapshot(scope_slow_roll_raw[0], scope_slow_roll_raw[1],
-                                    SCOPE_SLOW_ROLL_MAX_POINTS, timebase_changed || !scope_frame_valid,
-                                    &hw_count, &hw_seq)) {
-            return 0;
-        }
-        new_points = (uint16_t)(hw_seq - prev_seq);
-        if (!hw_count) {
-            return 0;
-        }
-        if (new_points > hw_count) {
-            new_points = hw_count;
-        }
-        scope_slow_roll_seq = hw_seq;
-        scope_slow_roll_count = hw_count;
-        if ((ui.scope_trigger_mode == SCOPE_TRIGGER_NORMAL || ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE) &&
-            !scope_auto_channel_mask) {
-            trigger_found = scope_slow_roll_find_trigger(hw_count, new_points, &hit_index);
-            if (!scope_roll_trigger_pending && trigger_found) {
-                uint16_t trigger_pos = scope_trigger_screen_sample_pos();
-                uint16_t post_samples = (SCOPE_SLOW_ROLL_MAX_POINTS - 1u) - trigger_pos;
-                scope_roll_trigger_pending = 1u;
-                scope_roll_trigger_seq = scope_slow_roll_index_seq(hw_seq, hw_count, hit_index);
-                scope_roll_trigger_target_seq = (uint16_t)(scope_roll_trigger_seq + post_samples);
-            }
-            if (scope_roll_trigger_pending) {
-                uint16_t trigger_pos = scope_trigger_screen_sample_pos();
-                uint16_t current_index = 0;
-
-                if (!scope_seq_reached(hw_seq, scope_roll_trigger_target_seq)) {
-                    return 0;
-                }
-                if (scope_slow_roll_seq_index(scope_roll_trigger_seq,
-                                              hw_seq,
-                                              hw_count,
-                                              &current_index)) {
-                    scope_roll_display_offset = (int16_t)trigger_pos - (int16_t)current_index;
-                } else {
-                    scope_roll_display_offset = 0;
-                }
-                scope_roll_trigger_pending = 0;
-                scope_roll_trigger_seq = 0;
-                scope_roll_trigger_target_seq = 0;
-                if (ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE) {
-                    ui.running = 0;
-                }
-            } else {
-                return 0;
-            }
-        } else {
-            scope_roll_trigger_reset();
-        }
-        scope_frame_valid = 1;
-        ++scope_frame_id;
-        scope_trigger_locked = 0;
-        scope_trigger_offset = 0;
-        scope_slow_roll_update_stats();
-        scope_auto_channel_service();
-        scope_trace_invalidate();
-        return 1;
+#if LEGACY_RING_TRIGGER
+    if (scope_record_channel != scope_desired_channel()) {
+        scope_apply_settings();
+        return 0;
     }
+#endif
+    if (scope_slow_roll_active()) return scope_roll_poll();
 
     if (ui.scope_trigger_mode == SCOPE_TRIGGER_AUTO && scope_auto_sweep == SWEEP_IDLE) {
         scope_auto_sweep_arm(board_wall_cycles());
@@ -4921,14 +5038,15 @@ static uint8_t scope_poll_frame(uint8_t *arm_after_render) {
     uint32_t paused_cycles = 0;
     // The completed block is in RAM; the FPGA has not been rearmed. Drain
     // LCD DMA synchronously here, even if this frame will fail the trigger.
-    if (scope_lcd_between_captures(scope_timebase_unit_ns_value())) {
+    uint8_t live = scope_live_ring();
+    if (!live && scope_lcd_between_captures(scope_timebase_unit_ns_value())) {
         uint32_t before_panel = board_wall_cycles();
         lcd_flush_pending();
         paused_cycles = board_wall_cycles() - before_panel;
     }
     // On legacy hardware LCD updates disturb CH2 during the next dense Y-T capture.
     // Autoset and Bode own their configuration changes and rearm sequence.
-    uint8_t quiet = scope_dense_capture(scope_timebase_unit_ns_value()) &&
+    uint8_t quiet = (live || scope_dense_capture(scope_timebase_unit_ns_value())) &&
                     ui.scope_display == SCOPE_DISPLAY_YT && !scope_auto_time_active &&
                     !scope_auto_channel_mask && !bode_is_sweeping;
 #if LEGACY_RING_TRIGGER
@@ -4937,19 +5055,15 @@ static uint8_t scope_poll_frame(uint8_t *arm_after_render) {
         scope_auto_sweep_arm(board_wall_cycles());
     }
 #endif
-    uint8_t rearm = 1;
-#if LEGACY_RING_TRIGGER
-    if (edge && ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE) rearm = 0;
-#endif
-    if (rearm && !quiet) scope_hw_arm();
-#if HW_TARGET_HW40
-    uint8_t pause_ms = scope_hw4_post_arm_ms(scope_timebase_unit_ns_value());
-    if (pause_ms) paused_cycles += scope_hw4_wait_ms(pause_ms);
-#endif
+    // Leave SINGLE stopped until we know whether another acquisition is
+    // necessary. Continuous modes can overlap acquisition and processing.
+    uint8_t single = ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE && !scope_auto_channel_mask &&
+                     ui.scope_display == SCOPE_DISPLAY_YT && scope_ch_enabled[scope_trigger_source_index()];
+    if (!single && !quiet) paused_cycles += scope_rearm_block();
 #if LEGACY_RING_TRIGGER
     if (edge) {
         trigger_found = !forced;
-        if (trigger_found) trigger_offset = scope_ring_anchor(scope_capture_samples);
+        if (trigger_found) trigger_offset = scope_ring_anchor(scope_capture_samples, scope_peak_active());
     } else
 #endif
     if (ui.scope_trigger_mode != SCOPE_TRIGGER_FREE && ui.scope_display == SCOPE_DISPLAY_YT &&
@@ -4967,16 +5081,16 @@ static uint8_t scope_poll_frame(uint8_t *arm_after_render) {
         !forced &&
 #endif
         !scope_trigger_accepts_capture(trigger_found, board_wall_cycles() - paused_cycles)) {
-        if (quiet) scope_hw_arm();
+        if (quiet || single) scope_rearm_block();
         return 0;
     }
-    *arm_after_render = quiet && rearm;
+    *arm_after_render = quiet && !single;
     {
         uint8_t averaged = scope_average_frame(trigger_found, &trigger_offset);
         uint8_t indicator = ui_settings.scope_avg ? (averaged ? 1u : 2u) : 0u;
 
         if (!averaged) {
-            scope_copy_capture_samples();
+            scope_publish_capture();
         } else {
             trigger_found = 1; // the average is drawn locked at its reference point
         }
@@ -4986,7 +5100,9 @@ static uint8_t scope_poll_frame(uint8_t *arm_after_render) {
             dlog(DLOG_AVG, indicator);
         }
     }
-
+#if LEGACY_RING_TRIGGER
+    scope_frame_peak = scope_peak_active();
+#endif
     scope_frame_valid = 1;
     ++scope_frame_id;
     if (ui.scope_display == SCOPE_DISPLAY_ROLL) {
@@ -4995,7 +5111,8 @@ static uint8_t scope_poll_frame(uint8_t *arm_after_render) {
     scope_compute_stats();
     scope_trigger_locked = trigger_found ? 1u : 0u;
     scope_trigger_offset = trigger_found ? trigger_offset : 0;
-    if (trigger_found && ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE && !scope_auto_channel_mask) {
+    scope_crossing_q12 = trigger_found && !scope_frame_peak ? scope_crossing_time(scope_trigger_anchor()) : -1;
+    if (trigger_found && single) {
         ui.running = 0;
     }
     if (scope_auto_time_service()) {
@@ -5007,11 +5124,78 @@ static uint8_t scope_poll_frame(uint8_t *arm_after_render) {
     return 1;
 }
 
+typedef struct {
+    uint8_t paint;
+    uint8_t rearm;
+    uint8_t tail;
+} scope_frame_step_t;
+
+// The back bank may be ready many times in one display period. Consume
+// every record, but spend the display deadline only on a completed one.
+static scope_frame_step_t scope_step_frames(uint32_t elapsed_ms) {
+    scope_frame_step_t step = {0};
+    uint16_t period = scope_frame_interval_ms();
+    uint32_t next = ui.scope_ms + elapsed_ms;
+    uint32_t age = scope_frame_age_ms + elapsed_ms;
+    uint8_t live = scope_live_ring();
+    uint8_t due = next >= period;
+    scope_frame_age_ms = age > 60000u ? 60000u : (uint16_t)age;
+    ui.scope_ms = (uint16_t)(due ? next % period : next);
+    if (!live && !due) return step;
+
+    uint8_t first = !scope_frame_valid;
+    if (!scope_poll_frame(&step.rearm)) {
+        // NORMAL can stop delivering frames before the readout deadline.
+        // Reuse the normal tail window for the last accepted record only.
+        uint8_t last_readout = due && age >= period && ui.scope_trigger_mode == SCOPE_TRIGGER_NORMAL &&
+            scope_measure_visible && scope_frame_valid && !scope_readouts.delay_ms &&
+            scope_readouts.pending && ui.overlay == UI_OVERLAY_NONE;
+        if (live && due) {
+            // Do not lose a refresh when the timer wakes us just before READY.
+            ui.scope_ms = period;
+            // A NORMAL burst can end with a newer record than the LCD. Give
+            // the next trigger a full display period before showing that tail.
+            if (last_readout || (scope_paint_pending && age >= period && ui.scope_trigger_mode == SCOPE_TRIGGER_NORMAL)) {
+                step.paint = step.tail = 1;
+                scope_paint_pending = 0;
+                ui.scope_ms = 0;
+            }
+        } else if (last_readout) {
+            step.paint = 1;
+        }
+        return step;
+    }
+
+    uint16_t interval = (uint16_t)((scope_frame_age_ms + 5u) / 10u);
+    scope_frame_interval_x10ms = interval > 999u ? 999u : interval;
+    scope_frame_age_ms = 0;
+    step.paint = due || first || !ui.running;
+    scope_paint_pending = !step.paint;
+    return step;
+}
+
+static void scope_finish_frame(scope_frame_step_t step) {
+#if LEGACY_RING_TRIGGER
+    // For a trailing NORMAL frame draw into RAM first. Only the actual
+    // bus transfer needs a gap. Leave a concurrent READY record intact.
+    if (step.tail) step.rearm = scope_hw_ring_hold_unfinished();
+    if (step.rearm || step.tail) lcd_flush_pending();
+#endif
+    if (step.rearm) scope_hw_arm();
+}
+
 static void scope_apply_settings_keep_frame(uint8_t keep_frame) {
+    scope_paint_pending = 0;
+    scope_readouts.delay_ms = 0;
+    scope_readouts.pending = 0;
     scope_auto_sweep = SWEEP_IDLE;
     scope_auto_zero_active = 0;
     scope_auto_zero_mask = 0;
     if (!keep_frame) {
+        scope_clear_hold_zoom();
+#if LEGACY_RING_TRIGGER
+        scope_frame_peak = 0;
+#endif
         scope_frame_valid = 0;
         scope_trigger_offset = 0;
         scope_trigger_locked = 0;
@@ -5037,16 +5221,24 @@ static void scope_apply_settings_keep_frame(uint8_t keep_frame) {
     scope_sanitize_state();
     scope_hw_slow_stop();
 #if LEGACY_RING_TRIGGER
+    if (!keep_frame) {
+        scope_record_target = scope_ring_target();
+        scope_record_channel = scope_desired_channel();
+        if (scope_record_channel && ui.scope_trigger_source != scope_record_channel) {
+            ui.scope_trigger_source = scope_record_channel;
+            scope_trigger_target_valid = 0;
+        }
+    }
     scope_ring_select(!scope_ring_use_edge() || scope_slow_roll_active());
 #endif
-    scope_hw_configure_channels(ui.scope_timebase,
+    scope_hw_configure_channels(scope_record_plan(),
                                 scope_vdiv_ch[0],
                                 scope_vdiv_ch[1],
                                 scope_coupling_dc[0],
                                 scope_coupling_dc[1],
                                 scope_bias_dac_for_channel(0),
                                 scope_bias_dac_for_channel(1), scope_slow_roll_active());
-    if (scope_slow_roll_active()) {
+    if (ui.running && scope_slow_roll_active()) {
         scope_hw_slow_start(ui.scope_timebase);
     }
 #endif
@@ -5058,6 +5250,12 @@ static void scope_apply_settings(void) {
 
 static int32_t scope_mv_to_pixels(int32_t mv, int32_t vdiv, int16_t grid_height) {
     return scope_signed_round_div(mv * grid_height, vdiv * (int32_t)SCOPE_Y_DIVS);
+}
+
+static int16_t scope_roll_y(uint8_t ch, uint16_t i, int center, int16_t height) {
+    if (roll_gap(i)) return INT16_MIN;
+    int32_t y = center - scope_mv_to_pixels(roll_mv(ch, i), scope_vdiv_mv_for_channel(ch), height);
+    return y > INT16_MAX ? INT16_MAX : y <= INT16_MIN ? INT16_MIN + 1 : (int16_t)y;
 }
 
 static int16_t scope_scaled_sample_y(uint8_t ch, uint8_t raw, int16_t center, int16_t grid_height, int16_t min_y, int16_t max_y) {
@@ -5076,15 +5274,28 @@ typedef struct {
     uint16_t start;
     uint16_t count;
     uint8_t zoom;
+    uint16_t phase;
 } scope_plot_window_t;
 
 static scope_plot_window_t scope_plot_window(void) {
-    scope_plot_window_t w;
+    scope_plot_window_t w = {0};
     w.count = scope_visible_sample_count();
-    w.zoom = ui.scope_display == SCOPE_DISPLAY_YT && scope_zoom_timebase();
+    w.zoom = scope_yt_zoom();
     if (ui.scope_display == SCOPE_DISPLAY_ROLL) {
         int32_t h_offset = scope_trigger_locked ? 0 : scope_h_pos_sample_offset();
         w.start = (uint16_t)((scope_roll_offset + h_offset) & (SCOPE_SAMPLE_COUNT - 1u));
+    } else if (w.zoom && scope_trigger_locked && scope_crossing_q12 >= 0) {
+        // Both traces share the same fractional origin. Keep MOVE's full
+        // precision even when several X steps fit between ADC samples.
+        int offset = ((scope_h_pos + SCOPE_H_POS_LIMIT) * w.count * SCOPE_PHASE_ONE +
+                      SCOPE_H_POS_LIMIT) / (2 * SCOPE_H_POS_LIMIT);
+        int origin = scope_crossing_q12 - offset;
+        int guard = scope_yt_capture_guard();
+        int end = (scope_record_count() - guard - 1 - w.count) * SCOPE_PHASE_ONE;
+        if (origin < guard * SCOPE_PHASE_ONE) origin = guard * SCOPE_PHASE_ONE;
+        if (origin > end) origin = end;
+        w.start = (uint16_t)(origin / SCOPE_PHASE_ONE);
+        w.phase = (uint16_t)(origin % SCOPE_PHASE_ONE);
     } else {
         w.start = scope_capture_window_start();
     }
@@ -5096,22 +5307,19 @@ static uint8_t scope_plot_raw(scope_plot_window_t w, uint16_t x, uint8_t ch, uin
     if (!width) return 128u;
     if (x > width) x = width;
     // In fast Y-T modes count is the number of sample *intervals* across 12 divisions.
-    uint16_t intervals = w.zoom && interpolate ? w.count : (uint16_t)(w.count - 1u);
+    uint16_t intervals = w.zoom ? w.count : (uint16_t)(w.count - 1u);
     uint32_t pos = (uint32_t)x * intervals;
+    if (w.phase) pos += (w.phase * width + SCOPE_PHASE_ONE / 2) / SCOPE_PHASE_ONE;
     uint16_t off = (uint16_t)(pos / width);
     uint16_t idx = (uint16_t)(w.start + off);
-    const uint16_t last_zoom_sample = (HW_TARGET_HW40 ? SCOPE_CAPTURE_VALID_END : SCOPE_SAMPLE_COUNT) - 1u;
+    const uint16_t last_zoom_sample = (HW_TARGET_HW40 ? SCOPE_CAPTURE_VALID_END : scope_record_count()) - 1u;
     if (w.zoom && idx > last_zoom_sample) idx = last_zoom_sample;
-    idx &= SCOPE_SAMPLE_COUNT - 1u;
-    uint8_t a = scope_samples[2u * idx + ch];
+    idx &= scope_record_count() - 1u;
+    uint8_t a = scope_samples[scope_raw_index(idx, ch)];
     if (!w.zoom || !interpolate || idx == last_zoom_sample) return a;
-    uint8_t b = scope_samples[2u * (idx + 1u) + ch];
+    uint8_t b = scope_samples[scope_raw_index(idx + 1u, ch)];
     uint32_t fraction = pos - (uint32_t)off * width;
     return (uint8_t)((a * (width - fraction) + b * fraction + width / 2u) / width);
-}
-
-static uint8_t scope_display_sample_raw(uint16_t x, uint8_t ch, uint16_t width) {
-    return scope_plot_raw(scope_plot_window(), x, ch, width, 0);
 }
 
 static int16_t scope_sample_y(scope_plot_window_t w, uint16_t x,
@@ -5141,9 +5349,9 @@ static int16_t scope_sample_y(scope_plot_window_t w, uint16_t x,
 }
 
 static uint8_t scope_sample_raw_at(uint16_t idx, uint8_t ch2) {
-    idx &= (SCOPE_SAMPLE_COUNT - 1u);
+    idx &= (scope_record_count() - 1u);
     if (scope_frame_valid) {
-        return scope_samples[(uint16_t)(idx * 2u + (ch2 ? 1u : 0u))];
+        return scope_samples[scope_raw_index(idx, ch2 ? 1u : 0u)];
     }
 
     uint16_t phase = (uint16_t)(((idx >> 3) + ui.scope_phase + (ch2 ? 64u : 0u)) & 0xFFu);
@@ -5171,8 +5379,16 @@ static uint32_t scope_sample_period_ns(void) {
     if (scope_safe_timebase() >= SCOPE_SLOW_ROLL_TIMEBASE_START) {
         return (unit_ns * 2u + 2u) / 5u;
     }
-    // The FPGA span is truncated, so slow captures take fewer than 25 samples per division.
-    return scope_hw_sample_period_ns(unit_ns);
+    return scope_hw_sample_period_ns(scope_record_plan());
+}
+
+static float scope_sample_interval_ns(void) {
+#if LEGACY_RING_TRIGGER
+    if (scope_safe_timebase() < SCOPE_SLOW_ROLL_TIMEBASE_START) {
+        return (float)(FPGA_ADC_TICK_NS * SCOPE_HW_SPAN_MAX) / scope_effective_span(scope_record_plan());
+    }
+#endif
+    return (float)scope_sample_period_ns();
 }
 
 static uint32_t scope_vdiv_mv_for_channel(uint8_t idx) {
@@ -5205,7 +5421,7 @@ static void scope_format_delta_time(char out[14]) {
     uint8_t x0 = scope_cursor_x[0];
     uint8_t x1 = scope_cursor_x[1];
     uint8_t dx = x0 > x1 ? (uint8_t)(x0 - x1) : (uint8_t)(x1 - x0);
-    uint32_t unit_ns = scope_timebase_unit_ns_value();
+    uint32_t unit_ns = scope_timebase_unit_ns[scope_view_timebase()];
     char number[11];
     uint8_t n;
 
@@ -5368,7 +5584,7 @@ static void scope_format_measure_voltage(char out[12], int32_t mv) {
 
 #if SCOPE_UI_SAFE_STUB
 static void scope_format_freq(char out[10]) {
-    uint32_t hz = 1000000000u / ((uint32_t)SCOPE_SAMPLE_COUNT * scope_sample_period_ns());
+    uint32_t hz = 1000000000u / ((uint32_t)scope_record_count() * scope_sample_period_ns());
     char number[11];
     uint8_t n;
 
@@ -5414,124 +5630,19 @@ static uint32_t scope_raw_span_mv(uint8_t idx, uint8_t raw_span) {
 }
 
 static float scope_estimate_freq_hz_window(uint8_t idx, uint16_t start, uint16_t end, uint8_t min_raw, uint8_t max_raw) {
-    if (end > SCOPE_SAMPLE_COUNT) end = SCOPE_SAMPLE_COUNT;
+    if (end > scope_record_count()) end = scope_record_count();
     if (start >= end) return 0;
-    return scope_estimate_freq_hz(&scope_samples[start * 2u + (idx == 1u)], end - start, 2, min_raw, max_raw);
-}
-
-static float scope_estimate_freq_hz(const uint8_t *samples, uint16_t count, uint8_t stride,
-                                       uint8_t min_raw, uint8_t max_raw) {
-    uint16_t first = 0u;
-    uint16_t last = 0u;
-    uint16_t crossings = 0;
-    float period_ns;
-
-    if (count < 3u) {
-        return 0;
-    }
-    int span = (int)max_raw - min_raw;
-    if (span < 8) {
-        return 0;
-    }
-    // Require both halves of a cycle. Chatter around the midpoint is not
-    // another period; no time-based debounce is needed even at two samples/cycle.
-    uint8_t mid = (uint8_t)(min_raw + span / 2);
-    uint8_t low = (uint8_t)(mid - span / 8), high = (uint8_t)(mid + span / 8);
-    uint8_t armed = 0;
-    for (uint16_t i = 0; i < count; ++i) {
-        uint8_t cur = samples[i * stride];
-        if (cur <= low) {
-            armed = 1;
-        } else if (armed && cur >= high) {
-            if (!crossings) {
-                first = i;
-            }
-            last = i;
-            ++crossings;
-            armed = 0;
-        }
-    }
-    if (crossings < 2u || last <= first) {
-        return 0;
-    }
-    const uint8_t *a = samples + first * stride;
-    const uint8_t *b = samples + last * stride;
-    float span_samples = (float)(last - first) +
-        (float)(a[0] - high) / (a[0] - a[-stride]) - (float)(b[0] - high) / (b[0] - b[-stride]);
-    period_ns = span_samples * (float)scope_sample_period_ns() / (float)(crossings - 1u);
-    return 1000000000.0f / period_ns;
+    scope_levels_t levels = {.min = (int)min_raw - 128, .max = (int)max_raw - 128, .count = end - start};
+    return scope_period_hz(scope_edges(scope_signal(idx, start, end - start, 0), &levels, 0).period);
 }
 
 static int32_t scope_filtered_mean_mv(uint8_t idx) {
-    int32_t sum = 0;
-
-    if (!scope_measure_hist_ready) return scope_mean_mv[idx];
-    if (scope_safe_timebase() >= 17u) {
-        return scope_measure_mean_hist[idx][scope_measure_current_slot()];
-    }
-    for (uint8_t i = 0; i < SCOPE_MEASURE_WINDOW; ++i) {
-        sum += scope_measure_mean_hist[idx][i];
-    }
-    return (sum + (sum >= 0 ? SCOPE_MEASURE_WINDOW / 2 : -SCOPE_MEASURE_WINDOW / 2)) /
-           SCOPE_MEASURE_WINDOW;
+    if (!scope_measure_hist_ready || !scope_live_filter()) return scope_mean_mv[idx];
+    return scope_round_mv(scope_smooth_mean[idx] * scope_current_scale(idx));
 }
 
-static uint8_t scope_filtered_min_raw(uint8_t idx) {
-    uint32_t sum = 0;
-
-    if (idx >= 2u) {
-        idx = 0;
-    }
-    if (!scope_measure_hist_ready) {
-        return scope_min_raw[idx];
-    }
-    if (scope_safe_timebase() >= 17u) {
-        return scope_measure_min_hist[idx][scope_measure_current_slot()];
-    }
-    for (uint8_t i = 0; i < SCOPE_MEASURE_WINDOW; ++i) {
-        sum += scope_measure_min_hist[idx][i];
-    }
-    return (uint8_t)((sum + SCOPE_MEASURE_WINDOW / 2u) / SCOPE_MEASURE_WINDOW);
-}
-
-static uint8_t scope_filtered_max_raw(uint8_t idx) {
-    uint32_t sum = 0;
-
-    if (idx >= 2u) {
-        idx = 0;
-    }
-    if (!scope_measure_hist_ready) {
-        return scope_max_raw[idx];
-    }
-    if (scope_safe_timebase() >= 17u) {
-        return scope_measure_max_hist[idx][scope_measure_current_slot()];
-    }
-    for (uint8_t i = 0; i < SCOPE_MEASURE_WINDOW; ++i) {
-        sum += scope_measure_max_hist[idx][i];
-    }
-    return (uint8_t)((sum + SCOPE_MEASURE_WINDOW / 2u) / SCOPE_MEASURE_WINDOW);
-}
-
-static uint16_t scope_filtered_rms_raw(uint8_t idx) {
-    uint32_t sum = 0;
-
-    if (idx >= 2u) {
-        idx = 0;
-    }
-    if (!scope_measure_hist_ready) {
-        return (uint16_t)scope_isqrt_u32(scope_sq_sum_raw[idx] / SCOPE_SAMPLE_COUNT);
-    }
-    if (scope_safe_timebase() >= 17u) {
-        return scope_measure_rms_hist[idx][scope_measure_current_slot()];
-    }
-    for (uint8_t i = 0; i < SCOPE_MEASURE_WINDOW; ++i) {
-        sum += scope_measure_rms_hist[idx][i];
-    }
-    return (uint16_t)((sum + SCOPE_MEASURE_WINDOW / 2u) / SCOPE_MEASURE_WINDOW);
-}
-
-static uint32_t scope_rms_raw_mv(uint8_t idx, uint16_t rms_raw) {
-    return (uint32_t)scope_counts_mv(idx, rms_raw, 1);
+static uint32_t scope_rms_raw_mv(uint8_t idx, float rms_raw) {
+    return (uint32_t)scope_round_mv(scope_current_scale(idx) * rms_raw);
 }
 
 static void scope_sort_freq(float values[SCOPE_MEASURE_WINDOW]) {
@@ -5557,16 +5668,20 @@ static float scope_filtered_freq_hz(uint8_t idx) {
     if (idx >= 2u) {
         idx = 0;
     }
+    if (!scope_ch_enabled[idx]) return 0;
     if (!scope_measure_hist_ready) {
         if (scope_slow_roll_active()) return 0;
         uint16_t guard = scope_yt_capture_guard();
-        return scope_estimate_freq_hz_window(idx, guard, SCOPE_SAMPLE_COUNT - guard, scope_min_raw[idx], scope_max_raw[idx]);
+        return scope_estimate_freq_hz_window(idx, guard, scope_record_count() - guard, scope_min_raw[idx], scope_max_raw[idx]);
     }
-    float latest = scope_measure_freq_hist[idx][scope_measure_current_slot()];
-    if (latest == 0 || scope_slow_roll_active()) return latest;
+    // Timing may already be cached for another readout (e.g. pulse width)
+    // without an entry in the live frequency history.
+    float latest = scope_measure_window_frequency(idx);
+    scope_measure_freq_hist[idx][scope_measure_current_slot()] = latest;
+    if (latest == 0 || !scope_live_filter()) return latest;
     for (uint8_t i = 0; i < SCOPE_MEASURE_WINDOW; ++i) {
         float f = scope_measure_freq_hist[idx][i];
-        values[i] = f > 0 ? f : latest;
+        values[i] = __builtin_fabsf(f - latest) <= latest * 0.15f ? f : latest;
     }
     scope_sort_freq(values);
     for (uint8_t i = SCOPE_FREQ_AVG_START; i < (uint8_t)(SCOPE_FREQ_AVG_START + SCOPE_FREQ_AVG_COUNT); ++i) {
@@ -5575,9 +5690,83 @@ static float scope_filtered_freq_hz(uint8_t idx) {
     return sum / SCOPE_FREQ_AVG_COUNT;
 }
 
+// Window edges are in acquisition samples, not interpolated LCD pixels.
+// In a partially filled ROLL record, empty columns have no sample.
+static scope_signal_t scope_gated_signal(uint8_t ch) {
+    uint8_t roll = scope_slow_roll_active();
+    scope_plot_window_t w = roll ? (scope_plot_window_t){.count = SCOPE_SLOW_ROLL_MAX_POINTS} : scope_plot_window();
+    int intervals = w.count - 1 + w.zoom;
+    int a = w.phase != 0, b = intervals;
+    if (scope_measure_gate == MEAS_CURSORS) {
+        unsigned x = scope_cursor_x[0], y = scope_cursor_x[1];
+        if (x > y) { unsigned tmp = x; x = y; y = tmp; }
+        // Include only physical samples inside the two cursor positions.
+        const unsigned unit = 255u * SCOPE_PHASE_ONE;
+        a = (x * intervals * SCOPE_PHASE_ONE + 255u * w.phase + unit - 1u) / unit;
+        b = (y * intervals * SCOPE_PHASE_ONE + 255u * w.phase) / unit;
+        if (x == y) b = -1;
+    }
+    if (roll) {
+        a -= scope_roll_display_offset;
+        b -= scope_roll_display_offset;
+        if (a < 0) a = 0;
+        if (b >= roll_front.count) b = (int)roll_front.count - 1;
+    } else if (ui.scope_display == SCOPE_DISPLAY_YT) {
+        int limit = HW_TARGET_HW40 ? SCOPE_CAPTURE_VALID_END : scope_record_count();
+        if (w.start + b >= limit) b = limit - w.start - 1;
+        if (scope_frame_peak && b >= a) {
+            // A cursor cannot split a min/max pair.
+            a &= ~1;
+            b |= 1;
+        }
+    }
+    return scope_signal(ch, w.start + a, b >= a ? b - a + 1 : 0, roll);
+}
+
+typedef struct {
+    uint16_t start, count;
+    uint8_t roll, timing, transitions;
+    scope_levels_t levels;
+    scope_edges_t edges;
+} scope_gate_cache_t;
+
+static const scope_gate_cache_t *scope_gate_results(uint8_t ch, uint8_t timing) {
+    static scope_gate_cache_t cache[2];
+    scope_gate_cache_t *m = &cache[ch];
+    scope_signal_t s = scope_gated_signal(ch);
+    if (!(scope_gate_known & (1u << ch)) || m->start != s.start ||
+        m->count != s.count || m->roll != (s.roll != 0)) {
+        scope_gate_known |= 1u << ch;
+        m->start = s.start;
+        m->count = s.count;
+        m->roll = s.roll != 0;
+        m->timing = m->transitions = 0;
+        if (s.roll) {
+            m->levels = scope_roll_levels(ch, s.start, s.count);
+        } else {
+            scope_raw_stats_t stats = {.min = 255};
+            for (unsigned i = 0; i < s.count; ++i)
+                scope_accumulate_raw(&stats, scope_signal_raw(s, i));
+            m->levels = scope_raw_levels(&stats, s.count);
+        }
+    }
+    if (timing && (!m->timing || (!m->transitions && scope_need_transitions(ch)))) {
+        m->transitions = scope_need_transitions(ch);
+        m->edges = scope_edges(s, &m->levels, m->transitions);
+        m->timing = 1;
+    }
+    return m;
+}
+
+static float scope_readout_frequency(uint8_t ch) {
+    if (scope_frame_peak) return 0;
+    if (scope_measure_gate == MEAS_RECORD) return scope_filtered_freq_hz(ch);
+    return scope_period_hz(scope_gate_results(ch, 1)->edges.period);
+}
+
 void ui_scope_frequency_text(char out[12], uint8_t idx) {
     float hz = ui.mode == UI_MODE_SCOPE && scope_frame_valid && idx < 2 && scope_ch_enabled[idx]
-                 ? scope_filtered_freq_hz(idx) : 0;
+                 ? scope_readout_frequency(idx) : 0;
     if (hz <= 0) {
         ui_text_copy(out, "--", 11);
     } else if (hz < 0.1f) {
@@ -5588,44 +5777,74 @@ void ui_scope_frequency_text(char out[12], uint8_t idx) {
     }
 }
 
-static void scope_measure_value_for(char out[12], uint8_t idx, uint8_t measure) {
-    uint8_t min_raw;
-    uint8_t max_raw;
-    uint8_t span_raw;
-    int32_t min_mv;
-    int32_t max_mv;
+static void scope_format_interval(char out[12], float samples, uint8_t percent) {
+    if (!(samples > 0)) { ui_text_copy(out, "--", 11); return; }
+    static const char *const units[] = {"ns", "us", "ms", "s"};
+    unsigned u = 0;
+    float n = percent ? samples : samples * scope_sample_interval_ns();
+    while (!percent && n >= 999.95f && u < 3u) { n *= 0.001f; ++u; }
+    uint32_t scale = percent || n >= 100 ? 10u : n >= 10 ? 100u : 1000u;
+    uint32_t v = (uint32_t)(n * scale + 0.5f);
+    scope_format_u32(out, v / scale);
+    unsigned pos = scope_text_len(out);
+    out[pos++] = '.';
+    while (scale > 1) {
+        scale /= 10;
+        out[pos++] = '0' + (v / scale) % 10;
+    }
+    ui_text_copy(out + pos, percent ? "%" : units[u], 12u - pos);
+}
 
-    if (idx >= 2u) {
-        idx = 0;
+static uint32_t scope_readout_vpp(uint8_t ch) {
+    if (scope_measure_gate == MEAS_RECORD && !scope_slow_roll_active())
+        return scope_raw_span_mv(ch, scope_max_raw[ch] - scope_min_raw[ch]);
+    const scope_levels_t *m = scope_measure_gate == MEAS_RECORD ? &scope_levels[ch] : &scope_gate_results(ch, 0)->levels;
+    return scope_round_mv((m->max - m->min) * scope_current_scale(ch));
+}
+
+static void scope_measure_value_for(char out[12], uint8_t idx, uint8_t measure) {
+    if (idx >= 2u) idx = 0;
+    if (measure >= SCOPE_MEASURE_COUNT) measure = SCOPE_MEASURE_VPP;
+    if (scope_frame_peak && measure != SCOPE_MEASURE_VPP &&
+        measure != SCOPE_MEASURE_VMIN && measure != SCOPE_MEASURE_VMAX) {
+        ui_text_copy(out, "--", 11);
+        return;
     }
-    if (measure >= SCOPE_MEASURE_COUNT) {
-        measure = SCOPE_MEASURE_VPP;
-    }
-    min_raw = scope_filtered_min_raw(idx);
-    max_raw = scope_filtered_max_raw(idx);
-    uint8_t frame_min = scope_min_raw[idx], frame_max = scope_max_raw[idx];
-    if (scope_frame_valid && measure != SCOPE_MEASURE_FREQ &&
-        ((measure != SCOPE_MEASURE_VMAX && (frame_min == 0u || frame_min == 255u)) ||
-         (measure != SCOPE_MEASURE_VMIN && (frame_max == 255u || frame_max == 0u)))) {
+    if (measure == SCOPE_MEASURE_FREQ) { ui_scope_frequency_text(out, idx); return; }
+    uint8_t timing = measure > SCOPE_MEASURE_FREQ && measure != SCOPE_MEASURE_AC_RMS;
+    uint8_t record = scope_measure_gate == MEAS_RECORD;
+    const scope_gate_cache_t *gate = record ? 0 : scope_gate_results(idx, timing);
+    scope_levels_t s = gate ? gate->levels : scope_levels[idx];
+    if (!s.count) { ui_text_copy(out, "--", 11); return; }
+    if ((s.low_clip && (measure != SCOPE_MEASURE_VMAX || s.min == s.max)) ||
+        (s.high_clip && (measure != SCOPE_MEASURE_VMIN || s.min == s.max))) {
         ui_text_copy(out, "CLIP", 11);
         return;
     }
-    span_raw = max_raw >= min_raw ? (uint8_t)(max_raw - min_raw) : 0u;
-    min_mv = scope_raw_delta_mv(idx, min_raw);
-    max_mv = scope_raw_delta_mv(idx, max_raw);
-    if (measure == SCOPE_MEASURE_VPP) {
-        scope_format_measure_voltage(out, (int32_t)scope_raw_span_mv(idx, span_raw));
-    } else if (measure == SCOPE_MEASURE_VMAX) {
-        scope_format_measure_voltage(out, max_mv);
-    } else if (measure == SCOPE_MEASURE_VMIN) {
-        scope_format_measure_voltage(out, min_mv);
-    } else if (measure == SCOPE_MEASURE_VAVG) {
-        scope_format_measure_voltage(out, scope_filtered_mean_mv(idx));
-    } else if (measure == SCOPE_MEASURE_VRMS) {
-        scope_format_measure_voltage(out, (int32_t)scope_rms_raw_mv(idx, scope_filtered_rms_raw(idx)));
-    } else {
-        ui_scope_frequency_text(out, idx);
+    if (timing) {
+        if (record) scope_measure_window_frequency(idx);
+        const scope_edges_t *e = gate ? &gate->edges : &scope_record_edges[idx];
+        float samples = measure == SCOPE_MEASURE_HIGH ? e->high :
+                        measure == SCOPE_MEASURE_LOW ? e->low :
+                        measure == SCOPE_MEASURE_RISE ? e->rise :
+                        measure == SCOPE_MEASURE_FALL ? e->fall :
+                        measure == SCOPE_MEASURE_DUTY ? e->duty : e->period;
+        scope_format_interval(out, samples, measure == SCOPE_MEASURE_DUTY);
+        return;
     }
+    int32_t mv;
+    if (measure == SCOPE_MEASURE_VPP) mv = scope_readout_vpp(idx);
+    else if (measure == SCOPE_MEASURE_VMAX || measure == SCOPE_MEASURE_VMIN)
+        mv = scope_round_mv((measure == SCOPE_MEASURE_VMAX ? s.max : s.min) * scope_current_scale(idx));
+    else if (measure == SCOPE_MEASURE_VAVG)
+        mv = record ? scope_filtered_mean_mv(idx) : scope_round_mv(s.mean * scope_current_scale(idx));
+    else {
+        float power = s.mean_square;
+        if (measure == SCOPE_MEASURE_AC_RMS) power -= s.mean * s.mean;
+        else if (record && scope_live_filter() && scope_measure_hist_ready) power = scope_smooth_square[idx];
+        mv = scope_rms_raw_mv(idx, scope_sqrt(power));
+    }
+    scope_format_measure_voltage(out, mv);
 }
 
 // ---------------------------------------------------------------------------
@@ -5687,9 +5906,8 @@ static uint16_t scope_pill_width(const char *label, const char *value) {
     return w;
 }
 
-static void scope_draw_pill(int16_t x, uint16_t y, const char *label, const char *value,
+static void scope_draw_pill(int16_t x, uint16_t y, uint16_t w, const char *label, const char *value,
                             uint16_t fill, uint16_t label_fg, uint16_t value_fg, uint16_t under) {
-    uint16_t w = scope_pill_width(label, value);
     int16_t tx = (int16_t)(x + 7);
     gfx_round_rect((uint16_t)x, y, w, SCOPE_PILL_H, 8, fill, under);
     if (label) {
@@ -5736,33 +5954,41 @@ static void draw_scope_status_scale(void) {
 
 // Bottom bar: [CH1 20 mV]   [50 ns] [RUN]   [CH2 20 mV]
 static void draw_scope_scale_status(uint16_t y, uint16_t bg) {
-    char ch1[16];
-    char ch2[16];
+    char range[16];
     char tb[16];
     const char *run = scope_run_label();
     uint16_t run_color = ui.running ? D_GREEN : D_AMBER;
+    uint8_t direct_ch = scope_direct_vdiv_channel();
     uint16_t tb_w;
     uint16_t run_w;
     int16_t x;
 
     lcd_rect(0, y, LCD_WIDTH, 19, bg);
-    scope_channel_range_text(0, ch1);
-    scope_channel_range_text(1, ch2);
     scope_pretty_value(scope_timebase_label(), tb, sizeof(tb));
 
-    scope_draw_pill(8, (uint16_t)(y + 1u), "CH1", scope_ch_enabled[0] ? ch1 : "off",
-                    scope_ch_enabled[0] ? scope_tint(C_CH1, bg) : D_CARD,
-                    scope_ch_enabled[0] ? C_CH1 : D_MUTED, scope_ch_enabled[0] ? D_TEXT : D_MUTED, bg);
-    scope_draw_pill((int16_t)(312 - (int16_t)scope_pill_width("CH2", scope_ch_enabled[1] ? ch2 : "off")),
-                    (uint16_t)(y + 1u), "CH2", scope_ch_enabled[1] ? ch2 : "off",
-                    scope_ch_enabled[1] ? scope_tint(C_CH2, bg) : D_CARD,
-                    scope_ch_enabled[1] ? C_CH2 : D_MUTED, scope_ch_enabled[1] ? D_TEXT : D_MUTED, bg);
+    for (uint8_t ch = 0; ch < SETTINGS_SCOPE_CHANNEL_COUNT; ++ch) {
+        const char *label = ch ? "CH2" : "CH1";
+        const char *value = "off";
+        uint16_t color = ch ? C_CH2 : C_CH1;
+        uint8_t enabled = scope_ch_enabled[ch];
+        uint8_t selected = ch == direct_ch;
+        if (enabled) {
+            scope_channel_range_text(ch, range);
+            value = range;
+        }
+        uint16_t width = scope_pill_width(label, value);
+        x = ch ? (int16_t)(312 - width) : 8;
+        scope_draw_pill(x, (uint16_t)(y + 1u), width, label, value,
+                        selected ? color : enabled ? scope_tint(color, bg) : D_CARD,
+                        selected ? D_BG : enabled ? color : D_MUTED,
+                        selected ? D_BG : enabled ? D_TEXT : D_MUTED, bg);
+    }
 
     tb_w = scope_pill_width(0, tb);
     run_w = scope_pill_width(0, run);
     x = (int16_t)((LCD_WIDTH - (tb_w + 6u + run_w)) / 2u);
-    scope_draw_pill(x, (uint16_t)(y + 1u), 0, tb, D_CARD, D_TEXT, D_TEXT, bg);
-    scope_draw_pill((int16_t)(x + (int16_t)tb_w + 6), (uint16_t)(y + 1u), 0, run,
+    scope_draw_pill(x, (uint16_t)(y + 1u), tb_w, 0, tb, D_CARD, D_TEXT, D_TEXT, bg);
+    scope_draw_pill((int16_t)(x + (int16_t)tb_w + 6), (uint16_t)(y + 1u), run_w, 0, run,
                     scope_tint(run_color, bg), run_color, run_color, bg);
 }
 
@@ -5804,93 +6030,28 @@ static void scope_draw_graticule(uint16_t gx, uint16_t gy, uint16_t gw, uint16_t
     }
 }
 
-static void draw_scope_measure_text(uint16_t left,
-                                    uint16_t right,
-                                    uint16_t y,
-                                    uint8_t measure,
-                                    uint8_t idx,
-                                    uint16_t color,
-                                    uint16_t bg,
-                                    uint8_t align_right) {
-    char value[12];
-    const char *label;
-    uint16_t width = right > left ? (uint16_t)(right - left) : 0u;
-    uint16_t label_w;
-    uint16_t value_w;
-    uint16_t total_w;
-    uint16_t x = left;
-    uint8_t value_scale = 2;
-
-    (void)bg;
-    if (measure >= SCOPE_MEASURE_COUNT) {
-        measure = SCOPE_MEASURE_VPP;
-    }
-    label = scope_measure_pretty_label(measure);
-    scope_measure_value_for(value, idx, measure);
-
-    {
-        char pretty[16];
-        uint16_t fill = scope_tint(color, D_PLOT);
-        scope_pretty_value(value, pretty, sizeof(pretty));
-        total_w = scope_pill_width(label, pretty);
-        (void)label_w;
-        (void)value_w;
-        (void)value_scale;
-        if (align_right && total_w < width) {
-            x = (uint16_t)(right - total_w);
-        }
-        scope_draw_pill((int16_t)x, y, label, pretty, fill, color, D_TEXT, D_PLOT);
-    }
-}
-
-static uint8_t scope_measure_enabled_count(uint8_t ch) {
-    uint8_t count = 0;
-
-    if (ch >= 2u || !scope_ch_enabled[ch]) {
-        return 0;
-    }
-    for (uint8_t measure = 0; measure < SCOPE_MEASURE_COUNT; ++measure) {
-        if (scope_measure_enabled_for(ch, measure)) {
-            ++count;
-        }
-    }
-    return count;
-}
-
 static uint16_t scope_measure_first_y(uint16_t bottom, unsigned rows) {
     if (softkeys_visible() && bottom > SCOPE_SOFTKEY_TOP) bottom = SCOPE_SOFTKEY_TOP;
     return (uint16_t)(bottom - 3u - SCOPE_PILL_H - (rows - 1u) * SCOPE_MEASURE_ROW_H);
 }
 
-static void draw_scope_measure_readout(uint16_t gx, uint16_t gy, uint16_t gw, uint16_t gh, uint16_t bg) {
-    uint16_t mid = (uint16_t)(gx + gw / 2u);
-    uint16_t ch1_right = mid > 4u ? (uint16_t)(mid - 4u) : mid;
-    uint16_t ch2_left = (uint16_t)(mid + 4u);
+static void draw_scope_measure_readout(uint16_t gx, uint16_t gy, uint16_t gw, uint16_t gh) {
+    if (!scope_measure_visible || !scope_frame_valid) return;
 
-    if (!scope_measure_visible || !scope_frame_valid) {
-        return;
-    }
-    scope_sanitize_state();
-    for (uint8_t ch = 0; ch < 2u; ++ch) {
-        uint8_t count = scope_measure_enabled_count(ch);
-        uint16_t y;
-
-        if (!scope_ch_enabled[ch]) {
-            continue;
-        }
-        if (!count) {
-            continue;
-        }
-        y = scope_measure_first_y(gy + gh, count);
-        for (uint8_t measure = 0; measure < SCOPE_MEASURE_COUNT; ++measure) {
-            if (!scope_measure_enabled_for(ch, measure)) {
-                continue;
-            }
-            if (ch == 0u) {
-                draw_scope_measure_text(gx, ch1_right, y, measure, ch, C_CH1, bg, 0);
-            } else {
-                draw_scope_measure_text(ch2_left, (uint16_t)(gx + gw), y, measure, ch, C_CH2, bg, 1);
-            }
+    uint16_t right = gx + gw;
+    uint16_t right_min = gx + gw / 2u + 4u;
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        unsigned count = scope_readouts.count[ch];
+        if (!count) continue;
+        uint16_t color = ch ? C_CH2 : C_CH1;
+        uint16_t fill = scope_tint(color, D_PLOT);
+        uint16_t y = scope_measure_first_y(gy + gh, count);
+        for (unsigned i = 0; i < count; ++i) {
+            const scope_readout_t *row = &scope_readouts.row[ch][i];
+            uint16_t x = gx;
+            if (ch) x = row->width < right - right_min ? right - row->width : right_min;
+            scope_draw_pill((int16_t)x, y, row->width, scope_measure_pretty_label(row->measure),
+                            row->value, fill, color, D_TEXT, D_PLOT);
             y += SCOPE_MEASURE_ROW_H;
         }
     }
@@ -5900,29 +6061,64 @@ static uint16_t scope_channel_color(uint8_t ch) {
     return ch == 2u ? C_CH2 : C_CH1;
 }
 
-static uint16_t scope_value_pill_w(uint8_t measure, const char *value) {
-    char pretty[16];
-    scope_pretty_value(value, pretty, sizeof(pretty));
-    return scope_pill_width(scope_measure_pretty_label(measure), pretty);
+static void scope_elapse_readouts(uint32_t ms) {
+    scope_readouts.delay_ms = ms < scope_readouts.delay_ms ? scope_readouts.delay_ms - ms : 0;
 }
 
-static uint16_t scope_measure_pill_w(uint8_t ch, uint8_t measure) {
-    char value[12];
-    scope_measure_value_for(value, ch, measure);
-    return scope_value_pill_w(measure, value);
+static void scope_refresh_readouts(void) {
+    scope_readouts.changed[0] = scope_readouts.changed[1] = 0;
+    scope_readouts.layout_changed = scope_readouts.pending = 0;
+    if (!scope_measure_visible || !scope_frame_valid) {
+        scope_readouts.delay_ms = 0;
+        return;
+    }
+    uint16_t mask0 = scope_ch_enabled[0] ? scope_measure_mask[0] : 0;
+    uint16_t mask1 = scope_ch_enabled[1] ? scope_measure_mask[1] : 0;
+    uint8_t probes = scope_probe_x10[0] | (scope_probe_x10[1] << 1);
+    if (ui.running && scope_readouts.delay_ms && scope_readouts.probes == probes &&
+        scope_readouts.gate == scope_measure_gate && scope_readouts.mask[0] == mask0 &&
+        scope_readouts.mask[1] == mask1) {
+        scope_readouts.pending = scope_readouts.frame != scope_frame_id;
+        return;
+    }
+    scope_readouts.layout_changed = scope_readouts.mask[0] != mask0 || scope_readouts.mask[1] != mask1;
+    scope_readouts.mask[0] = mask0;
+    scope_readouts.mask[1] = mask1;
+    scope_readouts.probes = probes;
+    scope_readouts.gate = scope_measure_gate;
+    scope_readouts.frame = scope_frame_id;
+    scope_readouts.delay_ms = SCOPE_READOUT_INTERVAL_MS;
+    for (unsigned ch = 0; ch < 2; ++ch) {
+        unsigned count = 0;
+        uint16_t widest = 0;
+        for (unsigned m = 0; m < SCOPE_MEASURE_COUNT && count < SETTINGS_SCOPE_MAX_READOUTS; ++m) {
+            if (!(scope_readouts.mask[ch] & scope_measure_bit(m))) continue;
+            scope_readout_t *row = &scope_readouts.row[ch][count++];
+            char raw[12], pretty[sizeof(row->value)];
+            scope_measure_value_for(raw, ch, m);
+            scope_pretty_value(raw, pretty, sizeof(pretty));
+            if (row->measure != m || !ui_text_equal(row->value, pretty)) {
+                uint16_t width = scope_pill_width(scope_measure_pretty_label(m), pretty);
+                if (row->width != width) scope_readouts.layout_changed = 1;
+                scope_readouts.changed[ch] |= scope_measure_bit(m);
+                row->measure = m;
+                row->width = width;
+                ui_text_copy(row->value, pretty, sizeof(row->value));
+            }
+            if (row->width > widest) widest = row->width;
+        }
+        scope_readouts.count[ch] = count;
+        scope_readouts.widest[ch] = widest;
+    }
 }
 
 // The box one channel's pills fill in draw_scope_measure_readout (called
 // with the plot inset by 6 px); empty while they are not shown.
 static scope_box_t scope_measure_box(uint8_t ch, uint16_t gx, uint16_t gw, uint16_t bottom) {
     scope_box_t box = {0, 0, 0, 0};
-    uint8_t count = !SCOPE_UI_SAFE_STUB && scope_measure_visible && scope_frame_valid ? scope_measure_enabled_count(ch) : 0u;
-    uint16_t w = 0;
-
-    for (uint8_t m = 0; count && m < SCOPE_MEASURE_COUNT; ++m) {
-        if (scope_measure_enabled_for(ch, m) && scope_measure_pill_w(ch, m) > w) w = scope_measure_pill_w(ch, m);
-    }
-    if (!count) return box;
+    unsigned count = scope_readouts.count[ch];
+    if (SCOPE_UI_SAFE_STUB || !scope_measure_visible || !scope_frame_valid || !count) return box;
+    uint16_t w = scope_readouts.widest[ch];
     box.y0 = (int16_t)scope_measure_first_y(bottom, count);
     box.y1 = (int16_t)(box.y0 + (count - 1u) * SCOPE_MEASURE_ROW_H + SCOPE_PILL_H);
     box.x0 = (int16_t)(ch ? gx + gw - 6u - w : gx + 6u);
@@ -5960,7 +6156,7 @@ static uint8_t scope_h_value_outside_visible(void) {
         scope_h_value_timebase :
         scope_safe_timebase();
     uint32_t value_unit = scope_timebase_unit_ns[value_timebase];
-    uint32_t visible_unit = scope_timebase_unit_ns[scope_safe_timebase()];
+    uint32_t visible_unit = scope_timebase_unit_ns[scope_view_timebase()];
     uint8_t mag = (uint8_t)(scope_h_value_pos < 0 ? -scope_h_value_pos : scope_h_value_pos);
     uint32_t whole;
     uint32_t rem;
@@ -6265,12 +6461,11 @@ static void scope_trace_line(int16_t x0, int16_t y0, int16_t x1, int16_t y1,
 // As on the original scope, join consecutive samples vertically at the
 // first sample's X. Coalesce flat runs without skipping any columns.
 static void scope_draw_columns(const scope_column_t *columns, uint16_t count, int16_t x0,
-                               int16_t top, int16_t bottom, uint8_t extra, uint16_t color) {
+                               int16_t top, int16_t bottom, uint16_t color) {
     for (uint16_t i = 0; i < count;) {
         uint16_t end = i + 1u;
         int16_t lo = columns[i].top, hi = columns[i].bottom;
         while (end < count && columns[end].top == lo && columns[end].bottom == hi) ++end;
-        hi += extra;
         if (lo < top) lo = top;
         if (hi > bottom) hi = bottom;
         if (lo <= hi) lcd_rect((uint16_t)(x0 + i), (uint16_t)lo, end - i,
@@ -6298,7 +6493,7 @@ static void draw_scope_afterglow_trace(uint8_t ch,
 
     uint16_t count = scope_after_count[ch];
     if (count > width + 1u) count = width + 1u;
-    scope_draw_columns(scope_after_columns[ch], count, x0, top, bottom, 0, scope_dim_color(color));
+    scope_draw_columns(scope_after_columns[ch], count, x0, top, bottom, scope_dim_color(color));
 }
 
 static void draw_scope_xy(uint16_t gx, uint16_t gy, uint16_t gw, uint16_t gh, uint16_t color) {
@@ -6389,19 +6584,56 @@ static scope_column_t scope_column(uint8_t a, uint8_t b) {
     return a < b ? (scope_column_t){a, b} : (scope_column_t){b, a};
 }
 
+#if LEGACY_RING_TRIGGER
+typedef struct { uint8_t lo, hi; } scope_peak_t;
+
+// One FPGA time bin is [min1, min2, max1, max2]. Reduce whole bins,
+// repeating a bin when zoomed in, never interpolating between extrema.
+static scope_peak_t scope_peak_bin(scope_plot_window_t w, uint8_t ch, unsigned x, unsigned columns) {
+    unsigned bins = w.count / 2u;
+    unsigned first = x * bins / columns;
+    unsigned end = (x + 1u) * bins / columns;
+    const uint8_t *p = scope_samples + 2u * w.start + ch + 4u * first;
+    scope_peak_t out = {p[0], p[2]};
+    for (unsigned i = first + 1u; i < end; ++i) {
+        p += 4;
+        if (p[0] < out.lo) out.lo = p[0];
+        if (p[2] > out.hi) out.hi = p[2];
+    }
+    return out;
+}
+#endif
+
 static void scope_prepare_columns(scope_column_t *out, uint16_t count, scope_plot_window_t w,
                                   uint8_t ch, int16_t center, int16_t height, uint16_t width) {
     if (!count) return;
+#if LEGACY_RING_TRIGGER
+    if (scope_frame_valid && scope_frame_peak) {
+        scope_column_t prev = {0};
+        for (uint16_t x = 0; x < count; ++x) {
+            scope_peak_t bin = scope_peak_bin(w, ch, x, count);
+            uint8_t a = (uint8_t)scope_scaled_sample_y(ch, bin.lo, center, height, 0, UINT8_MAX);
+            uint8_t b = (uint8_t)scope_scaled_sample_y(ch, bin.hi, center, height, 0, UINT8_MAX);
+            scope_column_t cur = scope_column(a, b);
+            out[x] = cur;
+            // Only bridge disjoint envelopes. A single spike stays one pixel wide.
+            if (x && prev.bottom < cur.top) out[x].top = prev.bottom;
+            if (x && prev.top > cur.bottom) out[x].bottom = prev.top;
+            prev = cur;
+        }
+        return;
+    }
+#endif
     if (scope_frame_valid && ui.scope_display == SCOPE_DISPLAY_YT && width && w.count > width + 1u) {
         // Include the shared endpoint: adjacent columns meet even on steep ramps.
         uint16_t off = 0;
-        uint8_t raw = scope_samples[2u * w.start + ch];
+        uint8_t raw = scope_samples[scope_raw_index(w.start, ch)];
         for (uint16_t x = 0; x < count; ++x) {
             uint8_t lo = raw, hi = raw;
             uint16_t end = x == width ? off : (uint16_t)((uint32_t)(x+1u)*(w.count-1u)/width);
             while (off < end) {
                 ++off;
-                raw = scope_samples[2u * ((w.start + off) & (SCOPE_SAMPLE_COUNT-1u)) + ch];
+                raw = scope_samples[scope_raw_index((w.start + off) & (scope_record_count()-1u), ch)];
                 if (raw < lo) lo = raw;
                 if (raw > hi) hi = raw;
             }
@@ -6461,14 +6693,12 @@ static scope_trace_cache_t *scope_trace_prepare(uint8_t ch2,
     return cache;
 }
 
-enum { PLOT_X = 8, PLOT_Y = 28, PLOT_W = 304, PLOT_H = 190 };
 typedef struct { int16_t x0, y0, x1, y1; } scope_damage_rect_t;
 static struct {
     union {
         int16_t y[2][SCOPE_SLOW_ROLL_MAX_POINTS];
         scope_column_t columns[2][PLOT_W - 2];
     };
-    char value[2][SCOPE_MEASURE_COUNT][12];
     uint16_t count, seq;
     int16_t offset;
     uint8_t valid, timebase, yt_valid, yt_channels;
@@ -6493,17 +6723,15 @@ static int roll_x(int i) {
 // Measurement pills whose value changed join the damage. The trigger tag and the
 // gaps in its dashes follow the pill widths, so a width change redraws everything.
 static void scope_include_changed_measurements(void) {
+    if (scope_readouts.layout_changed) scope_partial = 0;
     for (uint8_t ch = 0; ch < 2; ++ch) {
-        unsigned rows = scope_measure_enabled_count(ch);
+        if (!scope_readouts.changed[ch]) continue;
+        unsigned rows = scope_readouts.count[ch];
         if (!rows) continue;
         int y = scope_measure_first_y(PLOT_Y + PLOT_H, rows);
-        for (uint8_t m = 0; m < SCOPE_MEASURE_COUNT; ++m) {
-            if (!scope_measure_enabled_for(ch, m)) continue;
-            char value[12];
-            scope_measure_value_for(value, ch, m);
-            if (!ui_text_equal(value, scope_painted.value[ch][m])) {
-                if (scope_value_pill_w(m, value) != scope_value_pill_w(m, scope_painted.value[ch][m])) scope_partial = 0;
-                ui_text_copy(scope_painted.value[ch][m], value, sizeof(value));
+        for (unsigned i = 0; i < rows; ++i) {
+            uint8_t m = scope_readouts.row[ch][i].measure;
+            if (scope_readouts.changed[ch] & scope_measure_bit(m)) {
                 scope_damage_include(ch ? LCD_WIDTH / 2 : PLOT_X, y,
                              ch ? PLOT_X + PLOT_W - 1 : LCD_WIDTH / 2, y + SCOPE_PILL_H - 1);
             }
@@ -6533,9 +6761,7 @@ static void roll_prepare_damage(void) {
         for (unsigned col = start; col < end; ++col) {
             int i = (int)col - offset;
             int old = scope_painted.y[ch][col];
-            int y = i >= 0 && i < count ?
-                    scope_scaled_sample_y(ch, scope_slow_roll_raw_at(ch, i), center,
-                                          PLOT_H, INT16_MIN + 1, INT16_MAX) : INT16_MIN;
+            int y = i >= 0 && i < count ? scope_roll_y(ch, i, center, PLOT_H) : INT16_MIN;
             int changed = old != y;
             if (scope_partial && (changed || prev_changed)) {
                 int lo = INT16_MAX, hi = INT16_MIN;
@@ -6550,7 +6776,7 @@ static void roll_prepare_damage(void) {
                     if (prev_old < lo) lo = prev_old;
                     if (prev_old > hi) hi = prev_old;
                 }
-                scope_damage_include(roll_x(col ? col - 1 : col), lo, roll_x(col), hi + !ch);
+                scope_damage_include(roll_x(col ? col - 1 : col), lo, roll_x(col), hi);
             }
             scope_painted.y[ch][col] = y;
             prev_old = old; prev_new = y; prev_changed = changed;
@@ -6566,8 +6792,8 @@ static void roll_prepare_damage(void) {
     scope_painted.offset = offset;
 }
 
-static scope_column_t scope_clipped_column(scope_column_t c, uint8_t ch) {
-    unsigned lo = c.top, hi = c.bottom + !ch;
+static scope_column_t scope_clipped_column(scope_column_t c) {
+    unsigned lo = c.top, hi = c.bottom;
     if (lo < PLOT_Y + 1) lo = PLOT_Y + 1;
     if (hi > PLOT_Y + PLOT_H - 2) hi = PLOT_Y + PLOT_H - 2;
     return lo <= hi ? (scope_column_t){lo, hi} : (scope_column_t){255u, 0u};
@@ -6587,7 +6813,7 @@ static void scope_yt_prepare_damage(void) {
                                                               PLOT_Y + 1, PLOT_Y + PLOT_H - 2);
         for (uint16_t i = 0; i < trace->count; ++i) {
             scope_column_t prev = scope_painted.columns[ch][i];
-            scope_column_t next = scope_clipped_column(trace->columns[i], ch);
+            scope_column_t next = scope_clipped_column(trace->columns[i]);
             if (scope_partial && (prev.top != next.top || prev.bottom != next.bottom)) {
                 scope_damage_include(x + i, prev.top, x + i, prev.bottom);
                 scope_damage_include(x + i, next.top, x + i, next.bottom);
@@ -6644,13 +6870,11 @@ static void draw_scope_slow_roll_trace(uint8_t ch,
     for (uint16_t i = first; i < count; ++i) {
         int16_t display_i = (int16_t)i + scope_roll_display_offset;
         int16_t x;
-        if (display_i < 0 || display_i >= (int16_t)SCOPE_SLOW_ROLL_MAX_POINTS) {
+        if (display_i < 0 || display_i >= (int16_t)SCOPE_SLOW_ROLL_MAX_POINTS || roll_gap(i)) {
             have_prev = 0;
             continue;
         }
-        int16_t y = scope_partial ? scope_painted.y[ch][display_i] :
-            scope_scaled_sample_y(ch, scope_slow_roll_raw_at(ch, i), center, (int16_t)gh,
-                                  INT16_MIN, INT16_MAX);
+        int16_t y = scope_partial ? scope_painted.y[ch][display_i] : scope_roll_y(ch, i, center, gh);
         x = (int16_t)(x0 + ((uint32_t)(uint16_t)display_i * width) / (SCOPE_SLOW_ROLL_MAX_POINTS - 1u));
         if (!have_prev) {
             if (y >= top && y <= bottom) lcd_pixel(x, y, color);
@@ -6660,9 +6884,6 @@ static void draw_scope_slow_roll_trace(uint8_t ch,
             continue;
         }
         scope_trace_line(prev_x, prev_y, x, y, top, bottom, color);
-        if (!ch) {
-            scope_trace_line(prev_x, prev_y + 1, x, y + 1, top, bottom, color);
-        }
         prev_x = x;
         prev_y = y;
     }
@@ -6698,8 +6919,7 @@ static void draw_scope_trace(uint16_t color,
         return; 
     }
 
-    scope_draw_columns(trace->columns, trace->count, x0, trace->min_y, trace->max_y,
-                       ch2 ? 0u : 1u, color);
+    scope_draw_columns(trace->columns, trace->count, x0, trace->min_y, trace->max_y, color);
 }
 
 static void ui_draw_math_waveform(uint16_t gx, uint16_t gy, uint16_t gw, uint16_t gh) {
@@ -6730,20 +6950,18 @@ static void ui_draw_math_waveform(uint16_t gx, uint16_t gy, uint16_t gw, uint16_
         uint8_t raw1;
         if (slow_roll) {
             int16_t display_i = (int16_t)i + scope_roll_display_offset;
-            if (display_i < 0 || display_i >= SCOPE_SLOW_ROLL_MAX_POINTS) {
+            if (display_i < 0 || display_i >= SCOPE_SLOW_ROLL_MAX_POINTS || roll_gap(i)) {
                 prev_y = -1;
                 continue;
             }
             x_offset = (uint16_t)((uint32_t)display_i * width / (SCOPE_SLOW_ROLL_MAX_POINTS - 1u));
-            raw0 = scope_slow_roll_raw_at(0, i);
-            raw1 = scope_slow_roll_raw_at(1, i);
         } else {
             x_offset = i;
             raw0 = scope_plot_raw(window, x_offset, 0, width, 1);
             raw1 = scope_plot_raw(window, x_offset, 1, width, 1);
         }
-        int32_t mv0 = scope_raw_delta_mv(0, raw0);
-        int32_t mv1 = scope_raw_delta_mv(1, raw1);
+        int32_t mv0 = slow_roll ? roll_mv(0, i) : scope_raw_delta_mv(0, raw0);
+        int32_t mv1 = slow_roll ? roll_mv(1, i) : scope_raw_delta_mv(1, raw1);
         int32_t mv = scope_math_op == 0u ? mv0 + mv1 :
             (scope_math_op == 1u ? mv0 - mv1 : mv1 - mv0);
         int32_t computed_y = center_y - scope_mv_to_pixels(mv, vdiv, (int16_t)gh);
@@ -6764,7 +6982,7 @@ static void draw_scope_immersive(void) {
 
     if (!scope_partial) {
         lcd_rect(0, 0, LCD_WIDTH, LCD_HEIGHT, D_BG);
-        ui_draw_status_bar("Oscilloscope", D_SCOPE);
+        ui_draw_status_bar(scope_title(), D_SCOPE);
     }
 
 #if SCOPE_UI_SAFE_STUB
@@ -6831,7 +7049,7 @@ static void draw_scope_immersive(void) {
         draw_scope_cursors(gx, gy, gw, gh, grid_bg);
         draw_scope_cursor_readout(gx, gy, gw, gh, grid_bg);
         draw_scope_hpos_indicator(gx, gy, gw, gh, grid_bg);
-        draw_scope_measure_readout((uint16_t)(gx + 6u), gy, (uint16_t)(gw - 12u), gh, grid_bg);
+        draw_scope_measure_readout((uint16_t)(gx + 6u), gy, (uint16_t)(gw - 12u), gh);
     } else {
         gfx_text_center((int16_t)gx, (int16_t)(gy + 80u), gw, &font_medium,
                         scope_hw_ready() ? "Waiting for trigger" : "Starting FPGA", D_MUTED, grid_bg);
@@ -7149,13 +7367,17 @@ static void draw_gen_output_panel(uint16_t x, uint16_t y, uint16_t w, uint16_t h
     (void)accent;
 }
 
+static void draw_gen_cards(void) {
+    enum { X = 8, Y = 26, H = 172 };
+    draw_gen_wave_card(X, Y, GEN_OUTPUT_X - X - GEN_PARAM_CHIP_GAP, H);
+    draw_gen_output_panel(GEN_OUTPUT_X, Y, GEN_OUTPUT_W, H, D_BG);
+}
+
 // Digit-by-digit editors: fixed-width digits; the place being edited sits
 // on a solid accent block, leading zeros are dimmed.
-// Digit-by-digit editors: fixed-width digits; the place being edited sits
-// on a solid accent block, leading zeros are dimmed.
-static int16_t draw_editor_digits_dot(int16_t x, uint16_t y, const char *digits, uint8_t count,
-                                      int8_t selected, uint8_t dim, int8_t dot_after,
-                                      uint16_t accent, uint16_t fg, uint16_t bg) {
+static int16_t draw_editor_digits(int16_t x, uint16_t y, const char *digits, uint8_t count,
+                                 int8_t selected, uint8_t dim, uint8_t separator_after, const char *separator,
+                                 uint16_t accent, uint16_t fg, uint16_t bg) {
     uint16_t adv = gfx_text_width(&font_medium, "0");
     for (uint8_t i = 0; i < count; ++i) {
         char text[2] = {digits[i], 0};
@@ -7166,8 +7388,8 @@ static int16_t draw_editor_digits_dot(int16_t x, uint16_t y, const char *digits,
             gfx_text(x, (int16_t)y, &font_medium, text, i < dim ? D_DISABLED : fg, bg);
         }
         x = (int16_t)(x + (int16_t)adv);
-        if ((int8_t)i == dot_after) {
-            x = gfx_text(x, (int16_t)y, &font_medium, ".", fg, bg);
+        if (separator_after & (1u << i)) {
+            x = gfx_text(x, (int16_t)y, &font_medium, separator, i < dim ? D_DISABLED : fg, bg);
         }
     }
     return x;
@@ -7175,23 +7397,7 @@ static int16_t draw_editor_digits_dot(int16_t x, uint16_t y, const char *digits,
 
 static void ui_draw_editor_digits(int16_t x, uint16_t y, const char *digits, uint8_t count,
                                   int8_t selected, uint8_t dim, uint16_t accent, uint16_t fg, uint16_t bg) {
-    (void)draw_editor_digits_dot(x, y, digits, count, selected, dim, -1, accent, fg, bg);
-}
-
-static int16_t draw_gen_editor_digits(int16_t x, uint16_t y, const char *digits, uint8_t count,
-                                      int8_t selected, uint8_t dim, int8_t dot_after,
-                                      uint16_t fg, uint16_t bg) {
-    return draw_editor_digits_dot(x, y, digits, count, selected, dim, dot_after, D_GEN, fg, bg);
-}
-
-static void draw_gen_editor_unit(int16_t x, uint16_t y, const char *unit, uint8_t selected, uint16_t fg, uint16_t bg) {
-    if (selected) {
-        uint16_t w = (uint16_t)(gfx_text_width(&font_small, unit) + 4u);
-        gfx_round_rect((uint16_t)(x - 2), (uint16_t)(y + 3u), w, 13, 3, D_GEN, bg);
-        gfx_text(x, (int16_t)(y + 3u), &font_small, unit, D_BG, D_GEN);
-    } else {
-        gfx_text(x, (int16_t)(y + 3u), &font_small, unit, fg, bg);
-    }
+    (void)draw_editor_digits(x, y, digits, count, selected, dim, 0, 0, accent, fg, bg);
 }
 
 static void draw_gen_param_chip(uint16_t x, uint16_t y, uint16_t w, uint8_t param, const char *value) {
@@ -7206,26 +7412,24 @@ static void draw_gen_param_chip(uint16_t x, uint16_t y, uint16_t w, uint8_t para
     if ((param == GEN_PARAM_FREQ && !arbitrary) ||
         (param == GEN_PARAM_DUTY && enabled && !arbitrary) ||
         (param == GEN_PARAM_AMP && enabled)) {
-        char digits[5];
+        char digits[GEN_FREQ_EDIT_DIGITS + 1u];
         int16_t ex;
         bg = ui_chip_frame(x, y, w, D_GEN, active);
         gfx_text((int16_t)(x + 8u), (int16_t)(y + 3u), &font_small, gen_param_labels[param], active ? D_GEN : D_MUTED, bg);
         if (param == GEN_PARAM_FREQ) {
-            static const char *const units[] = {"Hz", "kHz", "MHz"};
-            uint8_t unit = gen_freq_unit < GEN_FREQ_UNIT_COUNT ? gen_freq_unit : 0u;
+            enum { GROUPS_OF_THREE = (1u << 0) | (1u << 3) }; // 0,000,000
             format_gen_freq_digits(digits);
-            ex = draw_gen_editor_digits((int16_t)(x + 7u), vy, digits, GEN_FREQ_EDIT_DIGITS, sel,
-                                        editor_dim_digits(digits, GEN_FREQ_EDIT_DIGITS), -1, fg, bg);
-            draw_gen_editor_unit((int16_t)(ex + 3), vy, units[unit < 3u ? unit : 0u],
-                                 (uint8_t)(active && gen_freq_edit_pos == GEN_FREQ_EDIT_UNIT), fg, bg);
+            ex = draw_editor_digits((int16_t)(x + 5u), vy, digits, GEN_FREQ_EDIT_DIGITS, sel,
+                                    editor_dim_digits(digits, GEN_FREQ_EDIT_DIGITS), GROUPS_OF_THREE, ",", D_GEN, fg, bg);
+            gfx_text((int16_t)(ex + 2), (int16_t)(vy + 3u), &font_small, "Hz", fg, bg);
         } else if (param == GEN_PARAM_DUTY) {
             format_u16_3(gen_clamped_duty(), digits);
-            ex = draw_gen_editor_digits((int16_t)(x + 12u), vy, digits, GEN_DUTY_EDIT_DIGITS, sel,
-                                        editor_dim_digits(digits, GEN_DUTY_EDIT_DIGITS), -1, fg, bg);
+            ex = draw_editor_digits((int16_t)(x + 12u), vy, digits, GEN_DUTY_EDIT_DIGITS, sel,
+                                    editor_dim_digits(digits, GEN_DUTY_EDIT_DIGITS), 0, 0, D_GEN, fg, bg);
             gfx_text((int16_t)(ex + 2), (int16_t)vy, &font_medium, "%", fg, bg);
         } else {
             format_u8_2(gen_clamped_amp_tenths(), digits);
-            ex = draw_gen_editor_digits((int16_t)(x + 18u), vy, digits, GEN_AMP_EDIT_DIGITS, sel, 0, 0, fg, bg);
+            ex = draw_editor_digits((int16_t)(x + 18u), vy, digits, GEN_AMP_EDIT_DIGITS, sel, 0, 1u, ".", D_GEN, fg, bg);
             gfx_text((int16_t)(ex + 2), (int16_t)vy, &font_medium, "V", fg, bg);
         }
         return;
@@ -7277,22 +7481,13 @@ static void draw_gen_param_row(uint16_t x, uint16_t y) {
         }
     }
 
-    draw_gen_param_chip(x, y, GEN_PARAM_CHIP_W, GEN_PARAM_WAVE, gen_wave_names[wave]);
-    draw_gen_param_chip((uint16_t)(x + GEN_PARAM_CHIP_W + GEN_PARAM_CHIP_GAP),
-                        y,
-                        GEN_PARAM_CHIP_W,
-                        GEN_PARAM_FREQ,
-                        freq_val);
-    draw_gen_param_chip((uint16_t)(x + (GEN_PARAM_CHIP_W + GEN_PARAM_CHIP_GAP) * 2u),
-                        y,
-                        GEN_PARAM_CHIP_W,
-                        GEN_PARAM_DUTY,
-                        duty_val);
-    draw_gen_param_chip((uint16_t)(x + (GEN_PARAM_CHIP_W + GEN_PARAM_CHIP_GAP) * 3u),
-                        y,
-                        GEN_PARAM_CHIP_W,
-                        GEN_PARAM_AMP,
-                        amp_val);
+    draw_gen_param_chip(x, y, GEN_WAVE_CHIP_W, GEN_PARAM_WAVE, gen_wave_names[wave]);
+    x += GEN_WAVE_CHIP_W + GEN_PARAM_CHIP_GAP;
+    draw_gen_param_chip(x, y, GEN_FREQ_CHIP_W, GEN_PARAM_FREQ, freq_val);
+    x += GEN_FREQ_CHIP_W + GEN_PARAM_CHIP_GAP;
+    draw_gen_param_chip(x, y, GEN_DUTY_CHIP_W, GEN_PARAM_DUTY, duty_val);
+    x += GEN_DUTY_CHIP_W + GEN_PARAM_CHIP_GAP;
+    draw_gen_param_chip(x, y, GEN_AMP_CHIP_W, GEN_PARAM_AMP, amp_val);
 }
 
 static void ui_draw_gen_sweep_menu(void) {
@@ -7337,8 +7532,7 @@ static void ui_draw_gen_sweep_menu(void) {
 static void draw_generator_immersive(void) {
     lcd_rect(0, 0, LCD_WIDTH, LCD_HEIGHT, D_BG);
     ui_draw_status_bar("Signal Generator", D_GEN);
-    draw_gen_wave_card(8, 26, 226, 172);
-    draw_gen_output_panel(240, 26, 72, 172, D_BG);
+    draw_gen_cards();
     lcd_rect(0, Y_SOFT, LCD_WIDTH, H_SOFT, D_BG);
     draw_gen_param_row(GEN_PARAM_ROW_X, (uint16_t)(Y_SOFT + 4u));
     ui_draw_gen_sweep_menu();
@@ -7853,12 +8047,6 @@ static void draw_settings_info(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     format_millivolts(battery_millivolts(), volts);
     gfx_text_right(right, (int16_t)(y + 21u), &font_small, volts, D_SUB, D_CARD);
 
-#if BATTERY_REF_PROBE
-    // Test build: the battery measured against VINTRV next to the ratiometric value.
-    ui_text_copy(storage, "Ref ", sizeof(storage));
-    format_millivolts(battery_reference_millivolts(), volts);
-    ui_text_append(storage, volts, sizeof(storage));
-#else
     if (!ui.storage_known || !ui.storage_total_kb) {
         ui_text_copy(storage, "Storage --", sizeof(storage));
     } else {
@@ -7870,7 +8058,6 @@ static void draw_settings_info(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
         ui_text_append(storage, number, sizeof(storage));
         ui_text_append(storage, i18n_tr(" MB free"), sizeof(storage));
     }
-#endif
     dmm_icon((int16_t)(x + 9u), (int16_t)(y + 38u), ICON_STORAGE_SM, D_MUTED, D_CARD);
     gfx_text((int16_t)(x + 24u), (int16_t)(y + 37u), &font_small, storage, D_SUB, D_CARD);
     (void)h;
@@ -7935,7 +8122,7 @@ static void ui_draw_mode_screen(void) {
     } else if (ui.mode == UI_MODE_GEN) {
         draw_generator_immersive();
     } else {
-        draw_dmm_immersive();
+        draw_dmm(&dmm_readouts[dmm_painted_slot]);
     }
 }
 
@@ -7956,8 +8143,62 @@ static void ui_draw_local_change_scene(void) {
         return;
     }
 
-    draw_dmm_immersive_panel();
+    draw_dmm_immersive_panel(&dmm_readouts[dmm_painted_slot]);
     draw_dmm_softkeys();
+}
+
+static uint8_t dmm_prepare_render(ui_render_job_t job) {
+    dmm_damage = 0;
+    if (ui.mode != UI_MODE_DMM || ui.overlay != UI_OVERLAY_NONE) {
+        dmm_painted_valid = 0;
+        return 1;
+    }
+    if (job == UI_RENDER_BATTERY) return 1; // Only the status bar changes.
+
+    uint8_t slot = dmm_painted_slot ^ 1u;
+    dmm_readout_t *next = &dmm_readouts[slot];
+    const dmm_readout_t *prev = &dmm_readouts[dmm_painted_slot];
+    dmm_make_readout(next);
+    if (job == UI_RENDER_DMM_READING && dmm_painted_valid && next->mode == prev->mode) {
+        if (next->mode == DMM_MODE_LIVE) {
+            if (next->live == prev->live) return 0;
+        } else if (next->flags == prev->flags) {
+            uint8_t warning = next->warning != prev->warning;
+            uint8_t continuity = next->closed != prev->closed;
+            uint8_t unit = !ui_text_equal(next->unit, prev->unit);
+            if (warning || continuity || !ui_text_equal(next->title, prev->title)) dmm_damage |= DMM_DRAW_HEADER;
+            if (warning || continuity || unit || !ui_text_equal(next->value, prev->value)) dmm_damage |= DMM_DRAW_VALUE;
+            if (!dmm_is_temperature(next->mode) &&
+                (warning || unit || next->bar.scale != prev->bar.scale ||
+                 next->bar.length != prev->bar.length || next->bar.negative != prev->bar.negative)) {
+                dmm_damage |= DMM_DRAW_BAR;
+            }
+            for (uint8_t i = 0; i < 3u; ++i) {
+                if (ui_text_equal(next->stats[i], prev->stats[i])) continue;
+                if (gfx_text_width(&font_medium, next->stats[i]) >= DMM_STAT_WIDTH - 9u ||
+                    gfx_text_width(&font_medium, prev->stats[i]) >= DMM_STAT_WIDTH - 9u) {
+                    dmm_damage = 0; // A long number can extend past its card.
+                    dmm_painted_slot = slot;
+                    return 1;
+                }
+                dmm_damage |= DMM_DRAW_STAT << i;
+            }
+            if (!dmm_damage) return 0;
+        }
+    }
+    dmm_painted_slot = slot;
+    dmm_painted_valid = 1;
+    return 1;
+}
+
+static void dmm_redraw_card(void *ctx) {
+    lcd_rect(0, DMM_CARD_Y, LCD_WIDTH, DMM_CARD_H, D_BG);
+    dmm_draw_reading_card(&dmm_readouts[dmm_painted_slot], *(const uint8_t *)ctx);
+}
+
+static void dmm_redraw_stat(void *ctx) {
+    uint8_t i = *(const uint8_t *)ctx;
+    dmm_draw_stat(i, dmm_readouts[dmm_painted_slot].stats[i]);
 }
 
 static void ui_draw_dmm_reading_scene(void) {
@@ -7966,7 +8207,23 @@ static void ui_draw_dmm_reading_scene(void) {
         return;
     }
 
-    draw_dmm_immersive_panel();
+    if (!dmm_damage) {
+        draw_dmm_immersive_panel(&dmm_readouts[dmm_painted_slot]);
+        return;
+    }
+
+    // Each band is clipped to its own rows so rounded corners and old text
+    // are restored without sending any of the unchanged pixels elsewhere.
+    static const uint8_t y[] = {DMM_CARD_Y, DMM_VALUE_Y, DMM_BAR_Y - 3u, DMM_CARD_Y + DMM_CARD_H};
+    for (uint8_t i = 0; i < 3u; ++i) {
+        uint8_t part = DMM_DRAW_HEADER << i;
+        if (dmm_damage & part) lcd_region(0, y[i], LCD_WIDTH - 1u, y[i + 1u] - 1u, dmm_redraw_card, &part);
+        if (dmm_damage & (DMM_DRAW_STAT << i)) {
+            uint16_t x = DMM_X + i * DMM_STAT_STEP;
+            lcd_region(x, DMM_STATS_Y, x + DMM_STAT_WIDTH - 1u, DMM_STATS_Y + DMM_STATS_H - 1u,
+                       dmm_redraw_stat, &i);
+        }
+    }
 }
 
 static void ui_draw_battery_status_scene(void) {
@@ -7977,7 +8234,7 @@ static void ui_draw_battery_status_scene(void) {
     } else if (ui.mode == UI_MODE_DMM && ui.overlay == UI_OVERLAY_NONE) {
         dmm_draw_status_bar();
     } else if (ui.mode == UI_MODE_SCOPE) {
-        ui_draw_status_bar("Oscilloscope", D_SCOPE);
+        ui_draw_status_bar(scope_title(), D_SCOPE);
     } else {
         ui_draw_status_bar("Signal Generator", D_GEN);
     }
@@ -8004,8 +8261,7 @@ static void ui_draw_gen_preview_params_scene(void) {
         ui_draw_local_change_scene();
         return;
     }
-    draw_gen_wave_card(8, 26, 226, 172);
-    draw_gen_output_panel(240, 26, 72, 172, D_BG);
+    draw_gen_cards();
     draw_gen_param_row(GEN_PARAM_ROW_X, (uint16_t)(Y_SOFT + 4u));
 }
 
@@ -8076,10 +8332,13 @@ static uint8_t scope_can_reuse_scene(void) {
 }
 
 static void ui_render_job(ui_render_job_t job) {
+    if (!dmm_prepare_render(job)) return;
     uint32_t start = load_counter_read();
     current_render_job = job;
-    if (ui.mode == UI_MODE_SCOPE && ui.overlay == UI_OVERLAY_NONE && job != UI_RENDER_BATTERY)
+    if (ui.mode == UI_MODE_SCOPE && ui.overlay == UI_OVERLAY_NONE && job != UI_RENDER_BATTERY) {
         scope_prepare_fft();
+        scope_refresh_readouts();
+    }
     // Decided before the render and held for its duration: lcd_render()
     // runs the callback twice, once to collect the rectangles and once to
     // fill them, and the two passes have to agree on what they are drawing.
@@ -8104,21 +8363,21 @@ static void ui_render_job(ui_render_job_t job) {
     } else if (job != UI_RENDER_BATTERY) {
         scope_painted.valid = scope_painted.yt_valid = 0;
     }
-    lcd_defer_panel(!SCOPE_UI_SAFE_STUB && ui.mode == UI_MODE_SCOPE && ui.running &&
+    uint8_t defer = !SCOPE_UI_SAFE_STUB && ui.mode == UI_MODE_SCOPE && ui.running &&
                     ui.scope_display == SCOPE_DISPLAY_YT &&
                     ui.overlay == UI_OVERLAY_NONE && !scope_auto_zero_active && !bode_is_sweeping &&
-                    scope_lcd_between_captures(scope_timebase_unit_ns_value()) &&
-                    scope_hw_enabled() && scope_hw_ready());
+                    (scope_live_ring() || scope_lcd_between_captures(scope_timebase_unit_ns_value())) &&
+                    scope_hw_enabled() && scope_hw_ready();
+    lcd_defer_panel(defer);
 #if LEGACY_RING_TRIGGER
     // No READY may arrive in NORM/SINGLE. A requested UI edit can rearm an
     // unfinished capture, but background paint must never interrupt a one-shot.
-    uint8_t edit_gap = scope_ring_use_edge() && !scope_slow_roll_active() &&
-        ui.mode == UI_MODE_SCOPE && ui.running && ui.overlay == UI_OVERLAY_NONE &&
-        scope_lcd_between_captures(scope_timebase_unit_ns_value()) && scope_hw_ready() &&
+    uint8_t edit_gap = defer && scope_ring_use_edge() &&
         (job == UI_RENDER_LOCAL_CHANGE || job == UI_RENDER_MODE_CONTENT || job == UI_RENDER_FULL);
     uint8_t restart = edit_gap && scope_hw_ring_hold_unfinished();
 #endif
     lcd_render(scope_partial ? scope_draw_damage : ui_render_dispatch, 0);
+    if (job != UI_RENDER_BATTERY) scope_paint_pending = 0;
 #if LEGACY_RING_TRIGGER
     if (edit_gap) lcd_flush_pending();
     if (restart) scope_hw_arm();
@@ -8152,16 +8411,7 @@ static void ui_redraw_battery_status(void) {
 }
 
 static void ui_render_scope_frame(void) {
-#if LEGACY_RING_TRIGGER && SCOPE_RATE_PROBE
-    uint32_t before = lcd_bench_pixel_count();
-#endif
     ui_render_job(UI_RENDER_SCOPE_FRAME);
-#if LEGACY_RING_TRIGGER && SCOPE_RATE_PROBE
-    if (!ui.running && scope_frame_valid && ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE) {
-        ring_bench_drawn_shot = scope_frame_id;
-        ring_bench_shot_pixels = lcd_bench_pixel_count() - before;
-    }
-#endif
 }
 
 static void ui_render_gen_params(void) {
@@ -8247,7 +8497,6 @@ static void ui_switch_mode(ui_mode_t mode) {
         gen_resume_after_dmm(old_mode);
         ui.running = gen_running;
         gen_freq_edit_pos = 0;
-        gen_freq_sync_editor_unit();
         gen_prepare_state();
         gen_deferred_apply = 0;
         gen_deferred_apply_ms = 0;
@@ -8293,7 +8542,6 @@ void ui_init(void) {
     ui.gen_duty_percent = GEN_DEFAULT_DUTY_PERCENT;
     ui.gen_amp_tenths_v = GEN_DEFAULT_AMP_TENTHS;
     ui.gen_freq_hz = GEN_DEFAULT_FREQ_HZ;
-    gen_freq_unit = GEN_DEFAULT_FREQ_UNIT;
     gen_freq_edit_pos = 0;
 
     ui.mode = UI_MODE_DMM;
@@ -8330,6 +8578,7 @@ void ui_init(void) {
     ui.scope_trigger_edge = 0;
     ui.scope_trigger_level = 128;
     scope_measure_param = SCOPE_MEASURE_VPP;
+    scope_measure_gate = MEAS_RECORD;
     scope_measure_mask[0] = scope_measure_bit(SCOPE_MEASURE_VPP);
     scope_measure_mask[1] = scope_measure_bit(SCOPE_MEASURE_VPP);
     scope_measure_visible = 1;
@@ -8415,9 +8664,6 @@ static void gen_step_param(int8_t dir) {
         cycle_u8(&ui.gen_param, GEN_PARAM_COUNT, dir);
     } while (!gen_param_available(ui.gen_param));
     gen_freq_edit_pos = 0;
-    if (ui.gen_param == GEN_PARAM_FREQ && ui.gen_wave != SIGGEN_WAVE_ARBITRARY) {
-        gen_freq_sync_editor_unit();
-    }
 }
 
 static void gen_select_param(uint8_t param) {
@@ -8425,9 +8671,6 @@ static void gen_select_param(uint8_t param) {
         ui.gen_param = param;
     }
     gen_freq_edit_pos = 0;
-    if (ui.gen_param == GEN_PARAM_FREQ && ui.gen_wave != SIGGEN_WAVE_ARBITRARY) {
-        gen_freq_sync_editor_unit();
-    }
 }
 
 static uint8_t gen_param_edit_last_pos(uint8_t param) {
@@ -8435,7 +8678,7 @@ static uint8_t gen_param_edit_last_pos(uint8_t param) {
         return 0;
     }
     if (param == GEN_PARAM_FREQ) {
-        return GEN_FREQ_EDIT_UNIT;
+        return GEN_FREQ_EDIT_DIGITS - 1u;
     }
     if (param == GEN_PARAM_DUTY) {
         return (uint8_t)(GEN_DUTY_EDIT_DIGITS - 1u);
@@ -8477,31 +8720,17 @@ static void gen_select_or_advance_param(uint8_t param) {
     if (ui.gen_param == param && gen_param_has_editor(param)) {
         gen_advance_editor_or_param(1);
     } else {
-        if (param < GEN_PARAM_COUNT && gen_param_available(param)) {
-            ui.gen_param = param;
-        }
-        gen_freq_edit_pos = 0;
-        if (ui.gen_param == GEN_PARAM_FREQ && ui.gen_wave != SIGGEN_WAVE_ARBITRARY) {
-            gen_freq_sync_editor_unit();
-        }
+        gen_select_param(param);
     }
 }
 
 static void gen_adjust_frequency(int8_t dir) {
-    if (gen_freq_edit_pos == GEN_FREQ_EDIT_UNIT) {
-        gen_freq_step_editor_unit(dir);
-    } else {
-        static const uint16_t place_values[GEN_FREQ_EDIT_DIGITS] = {1000u, 100u, 10u, 1u};
-        int32_t value = (int32_t)gen_freq_editor_value();
-        uint16_t place = place_values[gen_freq_edit_pos];
-
-        if (dir > 0) {
-            value += place;
-        } else {
-            value -= place;
-        }
-        gen_freq_set_editor_value(value < 1 ? 1u : (uint16_t)value);
-    }
+    static const int32_t place_hz[GEN_FREQ_EDIT_DIGITS] = {1000000, 100000, 10000, 1000, 100, 10, 1};
+    uint8_t pos = gen_freq_edit_pos < GEN_FREQ_EDIT_DIGITS ? gen_freq_edit_pos : GEN_FREQ_EDIT_DIGITS - 1u;
+    int32_t hz = (int32_t)ui.gen_freq_hz + (dir > 0 ? place_hz[pos] : -place_hz[pos]);
+    if (hz < (int32_t)GEN_MIN_FREQ_HZ) hz = GEN_MIN_FREQ_HZ;
+    if (hz > (int32_t)GEN_MAX_FREQ_HZ) hz = GEN_MAX_FREQ_HZ;
+    ui.gen_freq_hz = (uint32_t)hz;
 }
 
 static void gen_adjust_duty(int8_t dir) {
@@ -8685,14 +8914,13 @@ void ui_note_runtime_settings(void) {
         ui_settings.scope_vdiv[ch] = scope_vdiv_ch[ch];
         ui_settings.scope_coupling_dc[ch] = scope_coupling_dc[ch] ? 1u : 0u;
         ui_settings.scope_ch_pos[ch] = scope_ch_pos[ch];
-        ui_settings.scope_measure_mask[ch] = (uint8_t)(scope_measure_mask[ch] & scope_measure_valid_mask());
+        ui_settings.scope_measure_mask[ch] = scope_measure_mask[ch] & scope_measure_valid_mask();
     }
 
     ui_settings.siggen_wave = ui.gen_wave;
     ui_settings.siggen_param = ui.gen_param;
     ui_settings.siggen_duty_percent = ui.gen_duty_percent;
     ui_settings.siggen_amp_tenths_v = ui.gen_amp_tenths_v;
-    ui_settings.siggen_freq_unit = gen_freq_unit;
     ui_settings.siggen_running = 0;
     ui_settings.siggen_freq_hz = ui.gen_freq_hz;
     ui_settings.siggen_sweep_mode = gen_sweep_mode;
@@ -8848,8 +9076,7 @@ static uint8_t dmm_has_real_numeric_reading(void) {
     return dmm_reading_is_real() && dmm_has_reading() && dmm_value_is_numeric();
 }
 
-// HOLD leaves MIN/AVG/MAX alone: dmm_stats_update() pauses while held and
-// they carry on afterwards. Only a mode or REL change starts them afresh.
+// HOLD pauses MIN/AVG/MAX updates. CH1 can still clear them while held.
 static void dmm_toggle_hold(void) {
     if (dmm_hold_active) {
         dmm_hold_active = 0;
@@ -8862,6 +9089,7 @@ static void dmm_toggle_hold(void) {
     ui_text_copy(dmm_hold_value, dmm_display_value(), sizeof(dmm_hold_value)); // as shown, REL included
     dmm_hold_range_decimals = dmm_text_decimals(dmm_value_text());
     ui_text_copy(dmm_hold_unit, dmm_display_unit(), sizeof(dmm_hold_unit));
+    dmm_hold_title = dmm_card_title();
     dmm_hold_active = 1;
 }
 
@@ -8895,6 +9123,7 @@ static void dmm_step_group(uint8_t group, int8_t dir) {
 }
 
 static void scope_cycle_display(int8_t dir) {
+    scope_clear_hold_zoom();
     cycle_u8(&ui.scope_display, SCOPE_DISPLAY_COUNT, dir);
     scope_trigger_reset();
     scope_trace_invalidate();
@@ -8962,24 +9191,22 @@ static void scope_select_measure_menu_item(uint8_t item) {
     ui.scope_measure_menu_sel = item;
 }
 
-static void scope_activate_measure_menu_item(void) {
+static void scope_adjust_measure_menu_item(int8_t dir) {
     if (ui.scope_measure_menu_sel == SCOPE_MEASURE_MENU_CH1) {
         scope_toggle_measure_for_channel(0);
     } else if (ui.scope_measure_menu_sel == SCOPE_MEASURE_MENU_CH2) {
         scope_toggle_measure_for_channel(1);
     } else if (ui.scope_measure_menu_sel == SCOPE_MEASURE_MENU_VISIBLE) {
-        scope_toggle_measure_visible();
+        uint8_t item = scope_measure_visible ? scope_measure_gate + 1u : 0u;
+        cycle_u8(&item, ui.scope_display == SCOPE_DISPLAY_YT && !scope_fft_src ? 4u : 3u, dir);
+        scope_measure_visible = item != 0;
+        scope_measure_gate = item ? item - 1u : MEAS_RECORD;
+        if (scope_measure_gate == MEAS_CURSORS) {
+            ui.scope_cursor_mode = SCOPE_CURSOR_TIME;
+            scope_cursor_time_sync_screen();
+        }
     } else {
-        scope_step_measure_param(1);
-    }
-}
-
-static void scope_adjust_measure_menu_item(int8_t dir) {
-    if (ui.scope_measure_menu_sel == SCOPE_MEASURE_MENU_VALUE) {
         scope_step_measure_param(dir);
-    } else {
-        (void)dir;
-        scope_activate_measure_menu_item();
     }
 }
 
@@ -9084,10 +9311,47 @@ static int8_t scope_h_pos_from_value(void) {
 
     return scope_rescale_h_pos_for_timebase(scope_h_value_pos,
                                             scope_timebase_unit_ns[value_timebase],
-                                            scope_timebase_unit_ns[scope_safe_timebase()]);
+                                            scope_timebase_unit_ns[scope_view_timebase()]);
+}
+
+static void scope_sync_hold_view(void) {
+    scope_h_pos = scope_h_pos_from_value();
+    scope_cursor_time_sync_screen();
+    // Persistence from another scale would look like a second signal.
+    scope_trace_cache[0].valid = scope_trace_cache[1].valid = 0;
+    scope_after_valid[0] = scope_after_valid[1] = 0;
+}
+
+static void scope_clear_hold_zoom(void) {
+    if (!scope_hold_view.count) return;
+    scope_hold_view.count = 0;
+    scope_sync_hold_view();
+}
+
+static void scope_step_hold_zoom(int8_t dir) {
+    if (ui.scope_display != SCOPE_DISPLAY_YT || scope_slow_roll_active() || scope_fft_src == 4u) return;
+    int next = (int)scope_view_timebase() + dir;
+    if (next < 0 || next >= SCOPE_SLOW_ROLL_TIMEBASE_START) return;
+    if (next == scope_safe_timebase()) {
+        scope_clear_hold_zoom();
+        return;
+    }
+    uint32_t span = scope_timebase_unit_ns[next] * SCOPE_X_DIVS * 10u;
+    uint32_t intervals = scope_intervals_across(span);
+    if (intervals < 2u || intervals + 1u > scope_record_count() - 2u * scope_yt_capture_guard()) return;
+
+    if (!scope_hold_view.count) {
+        scope_hold_view.anchor = scope_trigger_anchor();
+    }
+    scope_hold_view.timebase = (uint8_t)next;
+    // Interpolation uses intervals, min/max aggregation counts both endpoints.
+    scope_hold_view.count = (uint16_t)(scope_frame_peak ? intervals & ~1u :
+                                       intervals + (intervals > SCOPE_VISIBLE_SAMPLE_COUNT));
+    scope_sync_hold_view();
 }
 
 static void ui_apply_saved_runtime_settings(void) {
+    scope_trigger_target_valid = 0;
     ui.scope_timebase = ui_settings.scope_timebase;
     ui.scope_display = ui_settings.scope_display;
     ui.scope_cursor_mode = ui_settings.scope_cursor_mode;
@@ -9116,7 +9380,6 @@ static void ui_apply_saved_runtime_settings(void) {
     ui.gen_duty_percent = ui_settings.siggen_duty_percent;
     ui.gen_amp_tenths_v = ui_settings.siggen_amp_tenths_v;
     ui.gen_freq_hz = ui_settings.siggen_freq_hz;
-    gen_freq_unit = ui_settings.siggen_freq_unit;
     gen_sweep_mode = ui_settings.siggen_sweep_mode;
     gen_sweep_ms = (uint16_t)ui_settings.siggen_sweep_ms;
     siggen_sweep_start_hz = ui_settings.siggen_sweep_start_hz;
@@ -9155,6 +9418,10 @@ static void ui_apply_saved_runtime_settings(void) {
 
 static void scope_step_timebase(int8_t dir) {
     scope_auto_cancel();
+    if (scope_frame_held()) {
+        scope_step_hold_zoom(dir);
+        return;
+    }
     cycle_u8(&ui.scope_timebase, SCOPE_TIMEBASE_COUNT, dir);
     scope_h_pos = scope_h_pos_from_value();
     scope_cursor_time_sync_screen();
@@ -9229,6 +9496,7 @@ static void scope_adjust_cursor_menu_value(int8_t dir, uint8_t repeat) {
 }
 
 static void scope_adjust_active_channel_zero(int8_t dir) {
+    if (scope_frame_held()) return;
     uint8_t idx = ui.active_ch == 2u ? 1u : 0u;
     int16_t next = (int16_t)(scope_zero_offset[idx] + dir * SCOPE_ZERO_STEP);
 
@@ -9251,6 +9519,18 @@ static void scope_adjust_active_channel_pos(int8_t dir) {
     scope_trace_invalidate();
 }
 
+#if LEGACY_RING_TRIGGER
+static void scope_sync_ring_density(void) {
+    if (!ui.running || scope_slow_roll_active()) return;
+    scope_sampling_t plan = scope_record_plan();
+    uint16_t next = scope_ring_target();
+    if (next == scope_record_target) return;
+    scope_record_target = next;
+    if (scope_sampling_span(plan) != scope_sampling_span(scope_record_plan()))
+        scope_apply_settings();
+}
+#endif
+
 static void scope_adjust_h_pos(int8_t dir) {
     int16_t next = (int16_t)scope_h_pos + dir;
 
@@ -9261,8 +9541,11 @@ static void scope_adjust_h_pos(int8_t dir) {
     }
     scope_h_pos = (int8_t)next;
     scope_h_value_pos = scope_h_pos;
-    scope_h_value_timebase = scope_safe_timebase();
+    scope_h_value_timebase = scope_view_timebase();
     ui.scope_move_sel = SCOPE_MOVE_SEL_X;
+#if LEGACY_RING_TRIGGER
+    scope_sync_ring_density();
+#endif
     if (!LEGACY_RING_TRIGGER || !scope_trigger_locked) scope_trigger_reset();
     scope_trace_invalidate();
 }
@@ -9273,13 +9556,15 @@ static void scope_transient_menu_touch(void) {
 
 static void scope_reset_move_positions(void) {
     uint8_t idx = ui.active_ch == 2u ? 1u : 0u;
-    int16_t pos = (int16_t)(scope_visible_grid_mid_y() - scope_channel_base_center_for(idx));
 
-    scope_ch_pos[idx] = scope_clamp_channel_pos(idx, pos);
+    scope_center_channel_zero(idx);
     scope_h_pos = 0;
     scope_h_value_pos = 0;
     scope_h_value_timebase = scope_safe_timebase();
     ui.scope_move_sel = SCOPE_MOVE_SEL_ZERO;
+#if LEGACY_RING_TRIGGER
+    scope_sync_ring_density();
+#endif
     if (!LEGACY_RING_TRIGGER || !scope_trigger_locked) scope_trigger_reset();
     scope_trace_invalidate();
 }
@@ -9304,11 +9589,15 @@ static void scope_move_key_in_menu(void) {
 }
 
 static void scope_open_move_mode(void) {
+    uint8_t ch = scope_enabled_channel();
+    if (ch >= SETTINGS_SCOPE_CHANNEL_COUNT) return;
+    ui.active_ch = ch + 1u;
+    ui.scope_vdiv = scope_safe_vdiv();
+    scope_cursor_level_sync_screen();
     scope_clear_menus();
     ui.scope_move_mode = 1u;
     ui.scope_param = SCOPE_PARAM_POSITION;
     ui.scope_move_sel = SCOPE_MOVE_SEL_CHANNEL;
-    scope_ch_enabled[ui.active_ch == 2u ? 1u : 0u] = 1u;
     scope_transient_menu_touch();
     softkeys_flash_for(SCOPE_MOVE_MENU_MS);
 }
@@ -9332,7 +9621,11 @@ static void scope_open_cursor_menu(void) {
 static void scope_toggle_active_channel_enabled(void) {
     uint8_t idx = ui.active_ch == 2u ? 1u : 0u;
 
+    if (scope_record_channel && scope_frame_held()) return;
     scope_ch_enabled[idx] ^= 1u;
+#if LEGACY_RING_TRIGGER
+    if (!scope_frame_held() && scope_record_channel != scope_desired_channel()) scope_apply_settings();
+#endif
     scope_trace_invalidate();
 }
 
@@ -9340,22 +9633,67 @@ static void scope_toggle_active_channel_probe(void) {
     uint8_t idx = ui.active_ch == 2u ? 1u : 0u;
 
     scope_probe_x10[idx] ^= 1u;
+    if (idx == scope_trigger_source_index()) scope_trigger_target_valid = 0;
     scope_cursor_level_sync_screen();
     scope_trace_invalidate();
 }
 
-static void scope_cycle_active_channel_vdiv(int8_t dir) {
-    uint8_t idx = ui.active_ch == 2u ? 1u : 0u;
+static uint8_t scope_trigger_raw_for_mv(uint8_t ch, int32_t target_mv) {
+    if (!target_mv) return 128;
+    if (target_mv <= scope_raw_delta_mv(ch, SCOPE_TRIGGER_RAW_MIN)) return SCOPE_TRIGGER_RAW_MIN;
+    if (target_mv >= scope_raw_delta_mv(ch, SCOPE_TRIGGER_RAW_MAX)) return SCOPE_TRIGGER_RAW_MAX;
+#if HW_TARGET_HW40
+    float scale = scope_cal_probe_mv_per_code(ch);
+    if (scale) return (uint8_t)(128 + scope_round_mv((float)target_mv / scale));
+#endif
+    return (uint8_t)(128 + scope_signed_round_div(target_mv * scope_range_code_for_channel(ch),
+                            SCOPE_ADC_MV_NUMERATOR * (scope_probe_x10[ch] ? 10 : 1)));
+}
 
-    cycle_u8(&scope_vdiv_ch[idx], SCOPE_VDIV_COUNT, dir);
+static void scope_set_channel_vdiv(uint8_t ch, uint8_t range) {
+    if (scope_frame_held()) return;
+    if (scope_vdiv_ch[ch] == range) return;
+    uint8_t source = ch == scope_trigger_source_index();
+    if (source && !scope_trigger_target_valid) {
+        // Keep a tenth-volt setpoint if it maps to this code; AUTO can choose finer levels.
+        int32_t displayed = scope_trigger_tenths(ch) * 100;
+        scope_trigger_target_mv = scope_trigger_raw_for_mv(ch, displayed) == ui.scope_trigger_level
+            ? displayed : scope_raw_delta_mv(ch, ui.scope_trigger_level);
+        scope_trigger_target_valid = 1;
+    }
+    scope_vdiv_ch[ch] = range;
+    if (source) ui.scope_trigger_level = scope_trigger_raw_for_mv(ch, scope_trigger_target_mv);
     scope_auto_cancel();
     ui.scope_vdiv = scope_safe_vdiv();
     scope_cursor_level_sync_screen();
-    scope_apply_settings_keep_frame(0);
-    scope_hw_arm();
+#if !SCOPE_UI_SAFE_STUB
+    if (ui.running && scope_slow_roll_active() && scope_hw_ready() &&
+        scope_slow_roll_timebase == scope_safe_timebase()) {
+        scope_hw_configure_channels(scope_record_plan(), scope_vdiv_ch[0], scope_vdiv_ch[1],
+                                    scope_coupling_dc[0], scope_coupling_dc[1],
+                                    scope_bias_dac_for_channel(0), scope_bias_dac_for_channel(1), 1);
+        scope_roll_trigger_reset();
+        scope_measure_hist_ready = 0;
+        if (scope_frame_valid) scope_slow_roll_update_stats();
+        scope_trace_invalidate();
+        return;
+    }
+#endif
+    scope_apply_settings();
+}
+
+static void scope_cycle_active_channel_vdiv(int8_t dir) {
+    if (scope_frame_held()) return;
+    uint8_t ch = ui.active_ch == 2u;
+    uint8_t range = scope_vdiv_ch[ch];
+
+    cycle_u8(&range, SCOPE_VDIV_COUNT, dir);
+    scope_set_channel_vdiv(ch, range);
+    if (!scope_slow_roll_active()) scope_hw_arm();
 }
 
 static void scope_toggle_active_channel_coupling(void) {
+    if (scope_frame_held()) return;
     uint8_t idx = ui.active_ch == 2u ? 1u : 0u;
 
     scope_coupling_dc[idx] ^= 1u;
@@ -9364,8 +9702,11 @@ static void scope_toggle_active_channel_coupling(void) {
 
 static void scope_cycle_trigger_source(int8_t dir) {
     (void)dir;
+    if (scope_record_channel && scope_frame_held()) return;
+    scope_trigger_target_valid = 0;
     ui.scope_trigger_source = ui.scope_trigger_source == 2u ? 1u : 2u;
     scope_ch_enabled[scope_trigger_source_index()] = 1u;
+    if (scope_record_channel) scope_apply_settings();
     scope_trigger_reset();
     scope_trace_invalidate();
 }
@@ -9374,23 +9715,13 @@ static void scope_adjust_trigger_level(int8_t dir) {
     uint8_t ch = scope_trigger_source_index();
     int32_t current = ui.scope_trigger_level;
     int32_t target_mv = (scope_trigger_tenths(ch) + dir) * 100;
-    int32_t next;
-#if HW_TARGET_HW40
-    float scale = scope_cal_probe_mv_per_code(ch);
-    if (scale) {
-        float codes = (float)target_mv / scale;
-        next = 128 + scope_round_mv(codes < -128 ? -128 : codes > 127 ? 127 : codes);
-    } else
-#endif
-    {
-        next = 128 + scope_signed_round_div(target_mv * scope_range_code_for_channel(ch),
-                                  SCOPE_ADC_MV_NUMERATOR * (scope_probe_x10[ch] ? 10 : 1));
-    }
+    int32_t next = scope_trigger_raw_for_mv(ch, target_mv);
     // At a coarse range a single ADC code can already exceed one tenth of a volt.
     if ((dir > 0 && next <= current) || (dir < 0 && next >= current)) next = current + dir;
     if (next < SCOPE_TRIGGER_RAW_MIN) next = SCOPE_TRIGGER_RAW_MIN;
     if (next > SCOPE_TRIGGER_RAW_MAX) next = SCOPE_TRIGGER_RAW_MAX;
     if (next == current) return;
+    scope_trigger_target_valid = 0;
     ui.scope_trigger_level = (uint8_t)next;
     scope_trigger_reset();
     scope_trace_invalidate();
@@ -9416,11 +9747,9 @@ static void scope_toggle_measure_for_channel(uint8_t idx) {
     if (idx >= 2u) {
         idx = 0;
     }
+    if (!scope_measure_enabled_for(idx, scope_measure_param) &&
+        scope_measure_enabled_count(idx) >= SETTINGS_SCOPE_MAX_READOUTS) return;
     scope_measure_mask[idx] ^= scope_measure_bit(scope_measure_param);
-}
-
-static void scope_toggle_measure_visible(void) {
-    scope_measure_visible ^= 1u;
 }
 
 static void scope_open_measure_menu(void) {
@@ -9469,7 +9798,7 @@ enum { SCOPE_CAL_TIMEBASE = 10, SCOPE_CAL_RADIUS = 192 };
 
 static void scope_cal_start_range(void) {
 #if LEGACY_RING_TRIGGER
-    scope_ring_select(1);
+    scope_hw_ring_select(0, 0, 0, 1, 0, 0);
 #endif
     uint8_t range[2];
     uint16_t dac[2];
@@ -9483,7 +9812,8 @@ static void scope_cal_start_range(void) {
         scope_cal.search[ch].best = dac[ch];
         scope_cal.search[ch].error = UINT16_MAX;
     }
-    scope_hw_configure_channels(SCOPE_CAL_TIMEBASE, range[0], range[1], 1, 1, dac[0], dac[1], 0);
+    scope_hw_configure_channels((scope_sampling_t){.timebase = SCOPE_CAL_TIMEBASE},
+                                range[0], range[1], 1, 1, dac[0], dac[1], 0);
     scope_cal.delay_ms = 100;
     scope_cal.arm = 1;
     scope_cal.age_ms = 0;
@@ -9621,9 +9951,9 @@ static void scope_auto_cancel(void) {
 }
 
 static uint32_t scope_auto_frame_timeout_ms(void) {
-    uint32_t points = scope_slow_roll_active() ? 1u : SCOPE_SAMPLE_COUNT;
+    uint32_t points = scope_slow_roll_active() ? 1u : scope_record_count();
     uint32_t period_ns = scope_sample_period_ns();
-    // Split before multiplying: at most 2048 samples, no 64-bit division runtime.
+    // Split before multiplying: at most 4096 samples, no 64-bit division runtime.
     uint32_t capture_ms = (period_ns / 1000000u) * points +
         ((period_ns % 1000000u) * points + 999999u) / 1000000u;
     uint32_t timeout_ms = capture_ms * 3u + 1000u;
@@ -9645,6 +9975,7 @@ static uint8_t scope_auto_enabled_mask(uint8_t mask) {
 }
 
 static void scope_auto_seed_ranges(uint8_t mask) {
+    if (mask & (1u << scope_trigger_source_index())) scope_trigger_target_valid = 0;
     // Stock 2.0.2 starts at 50 mV/div, then only widens the input range.
     for (uint8_t ch = 0; ch < 2u; ++ch) {
         if (mask & (uint8_t)(1u << ch)) {
@@ -9805,6 +10136,12 @@ static uint8_t scope_auto_time_service(void) {
             }
         }
     }
+#if LEGACY_RING_TRIGGER
+    // Autoset thresholds refer to screen width, not the raw sample density.
+    uint16_t width = scope_visible_sample_count();
+    if (width > SCOPE_VISIBLE_SAMPLE_COUNT)
+        half_period = ((uint32_t)half_period * SCOPE_VISIBLE_SAMPLE_COUNT + width / 2u) / width;
+#endif
     if (valid &&
         half_period >= SCOPE_AUTO_HALFPERIOD_MIN &&
         half_period <= SCOPE_AUTO_HALFPERIOD_MAX) {
@@ -9851,18 +10188,14 @@ static void scope_auto_setup_request(uint8_t mask) {
     } else {
         ui.scope_trigger_source = 1u;
     }
+    scope_trigger_target_valid = 0;
     ui.scope_trigger_level = 128;
     ui.scope_timebase = 0;
     if ((mask & 0x03u) == 0x03u) {
         scope_ch_pos[0] = scope_clamp_channel_pos(0, 50);
         scope_ch_pos[1] = scope_clamp_channel_pos(1, -50);
     } else {
-        if (mask & 0x01u) {
-            scope_ch_pos[0] = 0;
-        }
-        if (mask & 0x02u) {
-            scope_ch_pos[1] = 0;
-        }
+        scope_center_channel_zero(mask == 0x02u);
     }
     scope_h_pos = 0;
     scope_h_value_pos = 0;
@@ -9873,17 +10206,42 @@ static void scope_auto_setup_request(uint8_t mask) {
     scope_hw_arm();
 }
 
+// Find the interval of zero-marker positions that keeps both extremes on the grid.
+// A single channel keeps 0 V centered; two channels prefer their separate lanes.
+static uint8_t scope_auto_fit_channel(uint8_t idx) {
+    int16_t height = (int16_t)scope_visible_grid_height();
+    int16_t top = scope_visible_grid_top_y();
+    int16_t base = scope_channel_base_center_for(idx);
+    int32_t vdiv = (int32_t)scope_vdiv_mv_for_channel(idx);
+    int32_t first = top + 2 + scope_mv_to_pixels(scope_raw_delta_mv(idx, scope_max_raw[idx]), vdiv, height);
+    int32_t last = top + height - 3 + scope_mv_to_pixels(scope_raw_delta_mv(idx, scope_min_raw[idx]), vdiv, height);
+    int32_t center = scope_visible_grid_mid_y();
+    if (scope_ch_enabled[idx ^ 1u]) {
+        int16_t delta = (int16_t)scope_avg_raw[idx] - 128;
+        center = base + (delta * 7 + (delta >= 0 ? 6 : -6)) / 12;
+        if (first <= last) {
+            if (center < first) center = first;
+            if (center > last) center = last;
+        }
+    }
+    scope_ch_pos[idx] = scope_clamp_channel_pos(idx, (int16_t)(center - base));
+    center = base + scope_ch_pos[idx];
+    return center >= first && center <= last;
+}
+
 static uint8_t scope_auto_channel_tune_vdiv(uint8_t idx) {
     // Widen-only tuning cannot oscillate at gain boundaries or amplify noise.
-    if (idx >= 2u || !scope_ch_enabled[idx] || !scope_auto_channel_steps_left[idx]) {
+    if (idx >= 2u || !scope_ch_enabled[idx]) {
         return 0;
     }
+    uint8_t fits = scope_auto_fit_channel(idx);
     uint8_t pp = scope_channel_pp_raw(idx);
     uint8_t vdiv = scope_vdiv_ch[idx];
     uint8_t clipped = (uint8_t)(scope_min_raw[idx] <= SCOPE_AUTO_Y_CLIP_LOW ||
                                 scope_max_raw[idx] >= SCOPE_AUTO_Y_CLIP_HIGH);
 
-    if ((!clipped && pp <= SCOPE_AUTO_Y_TARGET_MAX) || vdiv + 1u >= SCOPE_VDIV_COUNT) {
+    if ((fits && !clipped && pp <= SCOPE_AUTO_Y_TARGET_MAX) ||
+        !scope_auto_channel_steps_left[idx] || vdiv + 1u >= SCOPE_VDIV_COUNT) {
         return 0;
     }
     --scope_auto_channel_steps_left[idx];
@@ -9903,7 +10261,6 @@ static uint8_t scope_auto_channel_tune(uint8_t idx) {
         return 0;
     }
     changed = scope_auto_channel_tune_vdiv(idx);
-    scope_set_channel_pos_from_avg(idx);
     if (idx == scope_trigger_source_index()) {
         ui.scope_trigger_level = scope_channel_mid_raw(idx);
     }
@@ -9951,13 +10308,6 @@ static void scope_auto_channel_service(void) {
     if (!scope_auto_channel_mask) {
         scope_auto_cancel();
     }
-}
-
-static void scope_set_channel_pos_from_avg(uint8_t idx) {
-    int16_t delta = (int16_t)scope_avg_raw[idx] - 128;
-    int16_t pos = (int16_t)((delta * 7 + (delta >= 0 ? 6 : -6)) / 12);
-
-    scope_ch_pos[idx] = scope_clamp_channel_pos(idx, pos);
 }
 
 static void scope_adjust_selected_param(int8_t dir) {
@@ -10316,6 +10666,14 @@ static void ui_handle_horizontal_key(int8_t dir, uint8_t repeat) {
 
 static void ui_handle_vertical_key(int8_t screen_dir, uint8_t repeat) {
     if (ui.mode == UI_MODE_SCOPE && !scope_any_menu_open()) {
+        uint8_t ch = scope_direct_vdiv_channel();
+        if (!repeat && ch < SETTINGS_SCOPE_CHANNEL_COUNT) {
+            int range = (int)scope_vdiv_ch[ch] - screen_dir;
+            if (range >= 0 && range < SCOPE_VDIV_COUNT) {
+                scope_set_channel_vdiv(ch, (uint8_t)range);
+                ui_render_mode_content();
+            }
+        }
         return;
     }
     if (ui.mode == UI_MODE_GEN) {
@@ -10814,9 +11172,17 @@ static uint8_t ui_handle_keys_math_menu(uint32_t events) {
     else if (events & (KEY_LEFT | KEY_RIGHT)) {
         int8_t step = (events & KEY_RIGHT) ? 1 : -1;
 
+#if LEGACY_RING_TRIGGER
+        uint8_t was_peak = scope_peak_active();
+        if (scope_frame_held() && ((scope_frame_peak && current_item == MENU_ITEM_PLOT) ||
+            ((scope_frame_peak || scope_record_channel) && current_item == MENU_ITEM_MATH_MODE))) return 1;
+#endif
         switch (current_item) {
             case MENU_ITEM_PLOT:
-                if (step > 0) {
+                if (scope_record_channel && scope_frame_held()) {
+                    // A frozen single-channel bank can still be inspected in FFT.
+                    scope_fft_src = scope_fft_src == scope_record_channel ? 0 : scope_record_channel;
+                } else if (step > 0) {
                     if (scope_fft_src < 4) ++scope_fft_src; else scope_fft_src = 0;
                 } else {
                     if (scope_fft_src > 0) --scope_fft_src; else scope_fft_src = 4;
@@ -10849,6 +11215,11 @@ static uint8_t ui_handle_keys_math_menu(uint32_t events) {
             case MENU_ITEM_HIDE_TRACES:
                 scope_hide_traces = (uint8_t)((scope_hide_traces + step + 4) % 4);
                 break;
+#if LEGACY_RING_TRIGGER
+            case MENU_ITEM_ACQUISITION:
+                if (!scope_frame_held()) scope_peak_requested ^= 1u;
+                break;
+#endif
 
             case MENU_ITEM_AVERAGING:
                 cycle_u8(&ui_settings.scope_avg, SETTINGS_AVG_COUNT, step);
@@ -10861,6 +11232,15 @@ static uint8_t ui_handle_keys_math_menu(uint32_t events) {
             case MENU_ITEM_BODE_STEPS:
                 break;
         }
+#if LEGACY_RING_TRIGGER
+        if (!scope_frame_held() && scope_record_channel != scope_desired_channel()) {
+            scope_apply_settings();
+        } else if (was_peak != scope_peak_active() && !scope_frame_held()) {
+            scope_frame_valid = scope_frame_peak = 0;
+            scope_trigger_reset();
+            scope_trace_invalidate();
+        }
+#endif
         ui_render_local_change();
         return 1;
     }
@@ -11108,6 +11488,7 @@ static void ui_dispatch_keys(uint32_t events, uint8_t from_panel) {
             } else if (ui.scope_trigger_menu) {
                 uint8_t idx = scope_trigger_source_index();
                 if (scope_frame_valid && ui.scope_trigger_mode != SCOPE_TRIGGER_FREE) {
+                    scope_trigger_target_valid = 0;
                     ui.scope_trigger_level = scope_channel_mid_raw(idx);
                 }
             } else if (ui.scope_channel_menu) {
@@ -11182,7 +11563,9 @@ static void ui_dispatch_keys(uint32_t events, uint8_t from_panel) {
         // CDC directions are logical. Correct the panel's voltage-axis edits
         // without changing menu navigation or the horizontal time position.
         if (from_panel && ui.mode == UI_MODE_SCOPE &&
-            (ui.scope_move_mode || (ui.scope_trigger_menu && ui.scope_param == SCOPE_PARAM_TRIG_LEVEL)))
+            (!scope_any_menu_open() || ui.scope_move_mode ||
+             (ui.scope_channel_menu && ui.scope_param == SCOPE_PARAM_GAIN) ||
+             (ui.scope_trigger_menu && ui.scope_param == SCOPE_PARAM_TRIG_LEVEL)))
             screen_dir = -screen_dir;
         ui_handle_vertical_key(screen_dir, (events & KEY_REPEAT) != 0);
         return;
@@ -11191,6 +11574,9 @@ static void ui_dispatch_keys(uint32_t events, uint8_t from_panel) {
         if (ui.mode == UI_MODE_SCOPE) {
             scope_channel_key(1);
             ui_render_local_change();
+        } else if (ui.mode == UI_MODE_DMM) {
+            dmm_reset_statistics();
+            ui_render_dmm_reading();
         }
         return;
     }
@@ -11334,163 +11720,32 @@ void ui_set_load_sample(uint32_t active_ticks, uint32_t idle_ticks) {
     }
 }
 
-#if HW_TARGET_HW40 && HW4_CH2_RAW_USB
-// Append to the same CDC write as $SCOPE so TX backpressure cannot separate the metadata.
-static uint16_t scope_append_ch2_raw(char *out) {
-    if (!scope_frame_valid || !scope_measure_hist_ready || !scope_ch_enabled[1] ||
-        ui.scope_display != SCOPE_DISPLAY_YT || ch2_raw_timebase != scope_safe_timebase() ||
-        !scope_hw4_post_arm_ms(scope_timebase_unit_ns_value())) return 0;
-
-    scope_plot_window_t w = scope_plot_window();
-    const uint32_t fields[] = {
-        scope_frame_id, scope_min_raw[1], ch2_min_pos, scope_max_raw[1], ch2_max_pos,
-        w.start, w.start + w.count - 1u,
-        (uint32_t)scope_raw_span_mv(1, (uint8_t)(scope_max_raw[1] - scope_min_raw[1])),
-    };
-    char *p = out;
-    for (const char *s = "$CH2RAW"; *s; ++s) *p++ = *s;
-    for (unsigned i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i) {
-        *p++ = ',';
-        scope_format_u32(p, fields[i]);
-        while (*p) ++p;
-    }
-    *p++ = '\r';
-    *p++ = '\n';
-#if HW4_TAIL_USB
-    // Use the published capture, not the read-in-progress or 300-point display buffer.
-    static const char hex[] = "0123456789ABCDEF";
-    const uint16_t first = SCOPE_SAMPLE_COUNT - 16u;
-    for (const char *s = "$TAIL,"; *s; ++s) *p++ = *s;
-    scope_format_u32(p, scope_frame_id);
-    while (*p) ++p;
-    *p++ = ',';
-    scope_format_u32(p, first);
-    while (*p) ++p;
-    for (uint8_t ch = 0; ch < 2; ++ch) {
-        *p++ = ',';
-        for (uint16_t i = first; i < SCOPE_SAMPLE_COUNT; ++i) {
-            uint8_t value = scope_samples[2u * i + ch];
-            *p++ = hex[value >> 4];
-            *p++ = hex[value & 15u];
-        }
-    }
-    *p++ = '\r';
-    *p++ = '\n';
-#endif
-    return (uint16_t)(p - out);
-}
-#endif
-
-#if SCOPE_RATE_PROBE
-#if LEGACY_RING_TRIGGER
-void ui_scope_bench_ring(void) {
-    uint32_t v[] = {ring_bench_pass, ring_bench_miss, ring_bench_drawn_shot, ring_bench_shot_pixels, 0, 0};
-    const uint16_t *pixels = lcd_framebuffer();
-    for (unsigned col = 0; pixels && col < 2; ++col) {
-        unsigned x = PLOT_X + PLOT_W * (2*col + 1) / 4;
-        for (unsigned y=PLOT_Y+2; y < PLOT_Y+PLOT_H-2; ++y)
-            if (pixels[y*LCD_WIDTH+x] == C_CH1) { v[4+col] = y; break; }
-    }
-    char line[90], *p = line;
-    for (const char *s = "$RING"; *s; ++s) *p++ = *s;
-    for (unsigned i=0;i<sizeof(v)/sizeof(*v);++i) {
-        *p++=','; scope_format_u32(p,v[i]); while (*p) ++p;
-    }
-    *p++='\r';*p++='\n';usb_cdc_send_bytes((const uint8_t *)line,(uint16_t)(p-line));
-}
-// SINGLE leaves this BRAM record stopped. Compare two origins on the same
-// RAM, not consecutive acquisitions. Ignore the MCU's first-pair correction.
-void ui_scope_bench_origin(uint8_t ring) {
-    uint32_t v[10] = {scope_frame_id};
-    if (ui.mode == UI_MODE_SCOPE && !ui.running && scope_frame_valid &&
-        ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE && !scope_slow_roll_active() &&
-        fpga_ring_bench_read(scope_capture_samples, ring)) {
-        enum { BYTES = SCOPE_SAMPLE_BYTES, MASK = BYTES - 1 };
-        unsigned best = 0, origin = 0;
-        for (unsigned off = 0; off < BYTES; ++off) {
-            unsigned score = 0;
-            for (unsigned j = 11; j < BYTES - 4; j += 79)
-                score += scope_samples[j] == scope_capture_samples[(j + off) & MASK];
-            if (score > best) { best = score; origin = off; }
-        }
-        v[1] = 1; v[2] = origin; v[3] = best;
-        for (unsigned j = 4; j < BYTES - 4; ++j)
-            v[4] += scope_samples[j] != scope_capture_samples[(j + origin) & MASK];
-        const uint8_t *s = scope_samples + scope_trigger_source_index();
-        for (unsigned i = 2; i < SCOPE_SAMPLE_COUNT; ++i) {
-            unsigned a = s[2*i-2] >= ui.scope_trigger_level, b = s[2*i] >= ui.scope_trigger_level;
-            if (!a && b) { ++v[5]; v[6] = i; }
-            if (a && !b) { ++v[7]; v[8] = i; }
-        }
-        v[9] = scope_trigger_offset;
-    }
-    char line[100], *p = line;
-    for (const char *s = "$ORIGIN"; *s; ++s) *p++ = *s;
-    for (unsigned i=0;i<sizeof(v)/sizeof(*v);++i) {
-        *p++=','; scope_format_u32(p,v[i]); while (*p) ++p;
-    }
-    *p++='\r';*p++='\n';usb_cdc_send_bytes((const uint8_t *)line,(uint16_t)(p-line));
-}
-#endif
-void ui_scope_bench_trigger(void) {
-    char line[90], *p = line;
-    for (const char *s = "$TRIG"; *s; ++s) *p++ = *s;
-    uint32_t fields[] = {ui.scope_trigger_mode, ui.scope_trigger_source, ui.scope_trigger_level,
-                         ui.scope_trigger_edge, ui.running, scope_frame_id, scope_trigger_locked,
-                         scope_trigger_offset, scope_auto_sweep};
-    for (unsigned i = 0; i < sizeof(fields)/sizeof(fields[0]); ++i) {
-        *p++ = ','; scope_format_u32(p, fields[i]); while (*p) ++p;
-    }
-    *p++ = '\r'; *p++ = '\n';
-    usb_cdc_send_bytes((const uint8_t *)line, (uint16_t)(p-line));
-}
-// Bench only: 512 consecutive ADC samples, not the resampled screen trace.
-// No frequency or assumed sample period enters this report.
-void ui_scope_bench_raw(uint8_t ch) {
-    if (ui.mode != UI_MODE_SCOPE || !scope_frame_valid || ch > 1u) return;
-    static char line[1100];
-    static const char hex[]="0123456789ABCDEF";
-    char *p=line;
-    for (const char *s="$ADCRAW"; *s; ++s) *p++=*s;
-    const uint32_t fields[]={ch+1u,scope_frame_id,scope_safe_timebase(),
-                             scope_hw_span_for_unit_ns(scope_timebase_unit_ns_value()),
-                             RCC_CFGR,RCC_CFGR2,RCC_MISC3};
-    for (unsigned i=0; i<sizeof(fields)/sizeof(fields[0]); ++i) {
-        *p++=',';
-        scope_format_u32(p,fields[i]);
-        while (*p) ++p;
-    }
-    *p++=',';
-    for (unsigned i=512; i<1024; ++i) {
-        uint8_t raw=scope_samples[2u*i+ch];
-        *p++=hex[raw >> 4]; *p++=hex[raw & 15u];
-    }
-    *p++='\r'; *p++='\n';
-    usb_cdc_send_bytes((const uint8_t *)line,(uint16_t)(p-line));
-}
-#endif
-
 static void scope_stream_telemetry(uint32_t elapsed_ms) {
-    static uint32_t scope_stream_acc_ms = 0;
-    if (!usb_cdc_is_configured() || ui.mode != UI_MODE_SCOPE) {
+    enum { STREAM_INTERVAL_MS = 66, STREAM_INACTIVE_MS = 250 };
+    static uint16_t scope_stream_acc_ms;
+    if (ui.mode != UI_MODE_SCOPE || !usb_cdc_is_configured()) {
         scope_stream_acc_ms = 0;
+        scope_stream_active = 0;
         return;
     }
 
-    scope_stream_acc_ms += elapsed_ms;
-    if (scope_stream_acc_ms < 66u) {
+    scope_stream_acc_ms += elapsed_ms < STREAM_INACTIVE_MS ? elapsed_ms : STREAM_INACTIVE_MS;
+    if (scope_stream_acc_ms < STREAM_INTERVAL_MS) {
         return;
     }
+    usb_cdc_stream_t stream = usb_cdc_stream_state();
+    if (stream == USB_CDC_STREAM_BLOCKED) {
+        if (scope_stream_acc_ms >= STREAM_INACTIVE_MS) {
+            scope_stream_acc_ms = STREAM_INACTIVE_MS;
+            scope_stream_active = 0;
+        }
+        return;
+    }
+    scope_stream_active = stream == USB_CDC_STREAM_READY;
     scope_stream_acc_ms = 0;
 
     // 1. Meta packet: $SCOPE,<tb>,<v1>,<v2>,<f1>,<vpp1>,<f2>,<vpp2>,<run>,<ch1_en>,<ch2_en>\r\n
-#if HW_TARGET_HW40 && HW4_CH2_RAW_USB && HW4_TAIL_USB
-    char meta[192 + 88]; // $TAIL: frame ID, first index, 2 x 32 hex digits and delimiters
-#elif HW_TARGET_HW40 && HW4_CH2_RAW_USB
-    char meta[192]; // 128 for the existing line plus at most 64 for $CH2RAW
-#else
     char meta[128];
-#endif
     uint16_t mpos = 0;
     const char *p = "$SCOPE,";
     while (*p) meta[mpos++] = *p++;
@@ -11508,11 +11763,9 @@ static void scope_stream_telemetry(uint32_t elapsed_ms) {
     meta[mpos++] = ',';
 
     char num_buf[16];
-    uint32_t f1 = scope_frame_valid && scope_ch_enabled[0] ? (uint32_t)(scope_filtered_freq_hz(0) + 0.5f) : 0;
-    uint8_t min0 = scope_filtered_min_raw(0);
-    uint8_t max0 = scope_filtered_max_raw(0);
-    uint32_t vpp1 = (scope_frame_valid && scope_ch_enabled[0] && max0 >= min0) ?
-                    (uint32_t)scope_raw_span_mv(0, (uint8_t)(max0 - min0)) : 0;
+    uint8_t ch1_ok = scope_frame_valid && scope_ch_enabled[0];
+    uint32_t f1 = ch1_ok ? (uint32_t)(scope_readout_frequency(0) + 0.5f) : 0;
+    uint32_t vpp1 = ch1_ok ? scope_readout_vpp(0) : 0;
 
     scope_format_u32(num_buf, f1);
     p = num_buf;
@@ -11524,11 +11777,9 @@ static void scope_stream_telemetry(uint32_t elapsed_ms) {
     while (*p) meta[mpos++] = *p++;
     meta[mpos++] = ',';
 
-    uint32_t f2 = scope_frame_valid && scope_ch_enabled[1] ? (uint32_t)(scope_filtered_freq_hz(1) + 0.5f) : 0;
-    uint8_t min1 = scope_filtered_min_raw(1);
-    uint8_t max1 = scope_filtered_max_raw(1);
-    uint32_t vpp2 = (scope_frame_valid && scope_ch_enabled[1] && max1 >= min1) ?
-                    (uint32_t)scope_raw_span_mv(1, (uint8_t)(max1 - min1)) : 0;
+    uint8_t ch2_ok = scope_frame_valid && scope_ch_enabled[1];
+    uint32_t f2 = ch2_ok ? (uint32_t)(scope_readout_frequency(1) + 0.5f) : 0;
+    uint32_t vpp2 = ch2_ok ? scope_readout_vpp(1) : 0;
 
     scope_format_u32(num_buf, f2);
     p = num_buf;
@@ -11548,22 +11799,21 @@ static void scope_stream_telemetry(uint32_t elapsed_ms) {
     meta[mpos++] = '\r';
     meta[mpos++] = '\n';
 
-#if HW_TARGET_HW40 && HW4_CH2_RAW_USB
-    mpos += scope_append_ch2_raw(meta + mpos);
-#endif
     usb_cdc_send_bytes((const uint8_t *)meta, mpos);
-    if (!scope_frame_valid) return;
+    if (!scope_stream_active || !scope_frame_valid) return;
 
     // 2. Waveforms
     static const char hex_digits[] = "0123456789ABCDEF";
-    // Stream every point the screen shows, so the PC measures on the same data
-    // the device does. At 180 the trace was decimated from these 300 samples,
-    // which cost precision on peaks (a 3318 mV span read as 2698 mV) and forced
-    // the PC to recompute what the device already measured.
+    // The 300-point trace is a viewport, not the acquisition buffer. In
+    // triggered zoom, match the LCD's fractional origin on both channels.
     // Cost: 610 bytes per channel per frame, ~19 kB/s with both channels at
     // 15 frames/s -- about a third of what USB CDC carries.
     enum { SCOPE_STREAM_POINTS = SCOPE_VISIBLE_SAMPLE_COUNT };
     static char wave_buf[8 + SCOPE_STREAM_POINTS * 2 + 3];
+    uint8_t slow_roll = scope_slow_roll_active();
+    uint16_t r_count = scope_slow_roll_count;
+    scope_plot_window_t window;
+    if (!slow_roll) window = scope_plot_window();
 
     for (uint8_t ch = 0; ch < 2u; ++ch) {
         if (!scope_ch_enabled[ch]) continue;
@@ -11578,16 +11828,24 @@ static void scope_stream_telemetry(uint32_t elapsed_ms) {
         wave_buf[wpos++] = (char)('1' + ch);
         wave_buf[wpos++] = ',';
 
-        uint8_t slow_roll = scope_slow_roll_active();
-        uint16_t r_count = scope_slow_roll_count;
-
+#if LEGACY_RING_TRIGGER
+        scope_peak_t pair = {0};
+#endif
         for (uint16_t i = 0; i < SCOPE_STREAM_POINTS; ++i) {
             uint8_t sample;
             if (slow_roll) {
-                uint16_t roll_idx = (r_count > 1u) ? (uint16_t)((uint32_t)i * (r_count - 1u) / (SCOPE_STREAM_POINTS - 1u)) : 0;
-                sample = scope_slow_roll_raw_at(ch, roll_idx);
+                // Keep the time axis and trigger column intact. The fixed-size
+                // byte protocol has no gap marker, so pad empty columns at zero.
+                int pos = (int)i - scope_roll_display_offset;
+                sample = pos >= 0 && pos < r_count ? scope_slow_roll_raw_at(ch, (uint16_t)pos) : 128;
+#if LEGACY_RING_TRIGGER
+            } else if (scope_frame_peak) {
+                if (!(i & 1u)) pair = scope_peak_bin(window, ch, i / 2u, SCOPE_STREAM_POINTS / 2u);
+                sample = (i & 1u) ? pair.hi : pair.lo;
+#endif
             } else {
-                sample = scope_display_sample_raw(i, ch, SCOPE_STREAM_POINTS - 1u);
+                sample = scope_plot_raw(window, i, ch, SCOPE_STREAM_POINTS - 1u,
+                                        scope_trigger_locked && scope_crossing_q12 >= 0);
             }
             wave_buf[wpos++] = hex_digits[(sample >> 4) & 0x0F];
             wave_buf[wpos++] = hex_digits[sample & 0x0F];
@@ -11622,7 +11880,9 @@ static void ui_reset_hold_tick(uint32_t elapsed_ms) {
 
 void ui_tick(uint32_t elapsed_ms) {
     uint8_t rendered = 0;
-
+    if (scope_readouts.delay_ms) scope_elapse_readouts(elapsed_ms);
+    if (fft_result.label_ms)
+        fft_result.label_ms = elapsed_ms < fft_result.label_ms ? fft_result.label_ms - elapsed_ms : 0;
     if (usb_mode_apply_ms) {
         if (elapsed_ms >= usb_mode_apply_ms) {
             usb_mode_apply_ms = 0;
@@ -11820,47 +12080,28 @@ void ui_tick(uint32_t elapsed_ms) {
             ui.scope_ms = (uint16_t)scope_next;
         }
     } else if (!SCOPE_UI_SAFE_STUB && ui.mode == UI_MODE_SCOPE && ui.running) {
-        uint16_t frame_ms = scope_frame_interval_ms();
-        uint32_t scope_next = (uint32_t)ui.scope_ms + elapsed_ms;
-        uint32_t frame_age = (uint32_t)scope_frame_age_ms + elapsed_ms;
-
-        scope_frame_age_ms = frame_age > 60000u ? 60000u : (uint16_t)frame_age;
-        if (scope_next >= frame_ms) {
-            ui.scope_ms = (uint16_t)(scope_next % frame_ms);
+        scope_frame_step_t step = scope_step_frames(elapsed_ms);
+        if (step.paint) {
             ui.scope_phase = (uint16_t)(ui.scope_phase + 7u + scope_safe_timebase() * 3u);
-            uint8_t arm_after_render;
-            if (scope_poll_frame(&arm_after_render)) {
-                if (scope_avg_indicator_dirty) {
-                    scope_avg_indicator_dirty = 0;
-                    ui_redraw_battery_status();
-                }
-                uint16_t interval = (uint16_t)((scope_frame_age_ms + 5u) / 10u);
-                scope_frame_interval_x10ms = interval > 999u ? 999u : interval;
-                scope_frame_age_ms = 0;
-                scope_prepare_fft();
-                
-                bode_sweep_service();
-                if (scope_fft_src == 4u && bode_is_sweeping) {
-                    ui_render_scope_frame();
-                } else if (!rendered || !ui.running) {
-                    // SINGLE has no next frame to repaint a shot acquired
-                    // after an earlier status or menu render in this tick.
-                    ui_render_scope_frame();
-                }
-                if (arm_after_render) scope_hw_arm();
+            if (scope_avg_indicator_dirty) {
+                scope_avg_indicator_dirty = 0;
+                ui_redraw_battery_status();
             }
-        } else {
-            ui.scope_ms = (uint16_t)scope_next;
+            scope_prepare_fft();
+            bode_sweep_service();
+            // An earlier battery or menu paint did not include this shot.
+            if (scope_live_ring() || !rendered || !ui.running ||
+                (scope_fft_src == 4u && bode_is_sweeping)) ui_render_scope_frame();
         }
+        scope_finish_frame(step);
     } else {
+        scope_paint_pending = 0;
         ui.scope_ms = 0;
         scope_frame_age_ms = 0;
         scope_auto_sweep = SWEEP_IDLE;
     }
 
-        if (ui.mode == UI_MODE_SCOPE) {
-        scope_stream_telemetry(elapsed_ms);
-    }
+    scope_stream_telemetry(elapsed_ms);
 
     if (!ui.chrome_visible) {
         return;
@@ -11909,7 +12150,25 @@ void ui_set_main_mode(uint8_t mode) {
 void ui_scope_set_running(uint8_t run) {
     if (ui.mode == UI_MODE_SCOPE) {
         uint8_t resume = run && !ui.running;
+        if (resume) {
+            scope_clear_hold_zoom();
+            scope_measure_hist_ready = 0;
+        }
+        if (scope_slow_roll_active()) {
+            if (!run && ui.running) scope_hw_slow_stop();
+            if (resume) {
+                scope_roll_trigger_reset();
+                if (ui.scope_trigger_mode == SCOPE_TRIGGER_AUTO || ui.scope_trigger_mode == SCOPE_TRIGGER_FREE) {
+                    scope_frame_valid = 0;
+                    scope_slow_roll_reset();
+                }
+                scope_hw_slow_start(ui.scope_timebase);
+            }
+        }
         ui.running = run ? 1u : 0u;
+#if LEGACY_RING_TRIGGER
+        if (resume) scope_sync_ring_density();
+#endif
         ui_render_mode_content();
         if (resume && !scope_slow_roll_active()) {
 #if LEGACY_RING_TRIGGER
@@ -11952,11 +12211,9 @@ void ui_inject_keys(uint32_t events) {
 
 void ui_scope_step_vdiv(uint8_t ch, int8_t dir) {
     if (ui.mode == UI_MODE_SCOPE && !scope_auto_zero_active && ch < 2u) {
-        cycle_u8(&scope_vdiv_ch[ch], SCOPE_VDIV_COUNT, dir);
-        scope_auto_cancel();
-        ui.scope_vdiv = scope_safe_vdiv();
-        scope_cursor_level_sync_screen();
-        scope_apply_settings();
+        uint8_t range = scope_vdiv_ch[ch];
+        cycle_u8(&range, SCOPE_VDIV_COUNT, dir);
+        scope_set_channel_vdiv(ch, range);
         ui_render_mode_content();
     }
 }
@@ -12056,6 +12313,11 @@ void ui_remote_scope_snapshot(ui_remote_scope_t *out) {
     uint16_t count = scope_visible_sample_count();
     uint16_t start = scope_capture_window_start();
 
+    // A held capture can be zoomed: then the screen spans the zoomed time/div, and above
+    // SCOPE_VISIBLE_SAMPLE_COUNT the count includes both endpoints (scope_step_hold_zoom).
+    uint16_t intervals = (uint16_t)(count - (scope_hold_view.count > SCOPE_VISIBLE_SAMPLE_COUNT ? 1u : 0u));
+    uint32_t span_unit_ns = scope_timebase_unit_ns[scope_view_timebase()];
+
     if (count > UI_REMOTE_SCOPE_MAX_POINTS) {
         count = UI_REMOTE_SCOPE_MAX_POINTS;
     }
@@ -12069,14 +12331,14 @@ void ui_remote_scope_snapshot(ui_remote_scope_t *out) {
     // Report the time per point so that count * period equals the span the
     // screen label shows (the fast timebases stretch fewer samples over it).
     // (float: a 64-bit integer divide would pull in a libgcc helper we do not link.)
-    out->sample_period_ns = count ? (uint32_t)((float)scope_timebase_unit_ns_value() *
-                                                   (float)(SCOPE_X_DIVS * 10u) / (float)count + 0.5f)
-                                  : scope_sample_period_ns();
+    out->sample_period_ns = intervals ? (uint32_t)((float)span_unit_ns * (float)(SCOPE_X_DIVS * 10u) /
+                                                       (float)intervals + 0.5f)
+                                      : scope_sample_period_ns();
     out->frame_id = scope_frame_id;
     out->count = 0;
     for (uint8_t ch = 0; ch < 2u; ++ch) {
-        out->min_raw[ch] = scope_filtered_min_raw(ch);
-        out->max_raw[ch] = scope_filtered_max_raw(ch);
+        out->min_raw[ch] = scope_min_raw[ch];
+        out->max_raw[ch] = scope_max_raw[ch];
     }
     // Only the normal triggered Y-T capture is exposed; roll modes keep their
     // data elsewhere and are not supported yet.
@@ -12143,6 +12405,7 @@ uint8_t ui_remote_scope_cfg_set(const int16_t v[UI_REMOTE_CFG_FIELDS]) {
     ui.scope_trigger_source = (uint8_t)v[2];
     ui.scope_trigger_edge = (uint8_t)v[3];
     ui.scope_trigger_level = (uint8_t)v[4];
+    scope_trigger_target_valid = 0; // the level was given in counts, not as a voltage to keep
     for (uint8_t ch = 0; ch < 2u; ++ch) {
         const int16_t *c = &v[6 + ch * 5];
 
@@ -12197,8 +12460,8 @@ int32_t ui_remote_measure(uint8_t ch, uint8_t what, uint8_t *ok) {
         return 0;
     }
     *ok = 1;
-    min_raw = scope_filtered_min_raw(ch);
-    max_raw = scope_filtered_max_raw(ch);
+    min_raw = scope_min_raw[ch];
+    max_raw = scope_max_raw[ch];
     if (what == UI_REMOTE_MEAS_VPP) {
         return (int32_t)scope_raw_span_mv(ch, max_raw >= min_raw ? (uint8_t)(max_raw - min_raw) : 0u);
     } else if (what == UI_REMOTE_MEAS_VMAX) {
@@ -12208,7 +12471,9 @@ int32_t ui_remote_measure(uint8_t ch, uint8_t what, uint8_t *ok) {
     } else if (what == UI_REMOTE_MEAS_VAVG) {
         return scope_filtered_mean_mv(ch);
     } else if (what == UI_REMOTE_MEAS_VRMS) {
-        return (int32_t)scope_rms_raw_mv(ch, scope_filtered_rms_raw(ch));
+        // The same smoothing as the on-screen readout of the whole record.
+        return (int32_t)scope_rms_raw_mv(ch, scope_sqrt(scope_live_filter() && scope_measure_hist_ready ?
+                                                        scope_smooth_square[ch] : scope_levels[ch].mean_square));
     } else if (what == UI_REMOTE_MEAS_FREQ) {
         return (int32_t)scope_filtered_freq_hz(ch);
     }
@@ -12224,13 +12489,16 @@ uint8_t ui_remote_set_running(uint8_t run, uint8_t single) {
         ui.scope_trigger_mode = SCOPE_TRIGGER_SINGLE;
         run = 1;
     }
-    ui.running = run ? 1u : 0u;
-    if (ui.running) {
+    if (run) {
         scope_trigger_locked = 0;
-        scope_hw_arm();
+        scope_auto_sweep = SWEEP_IDLE;
+        if (ui.running) { // already running: start the acquisition again
+            if (scope_slow_roll_active()) scope_roll_trigger_reset();
+            else scope_hw_arm();
+        }
     }
+    ui_scope_set_running(run); // clears the zoom of a held capture and restarts ROLL when resuming
     ui_note_runtime_settings();
-    ui_render_mode_content();
     return 0;
 }
 
@@ -12279,7 +12547,6 @@ uint8_t ui_remote_gen_set(const ui_remote_gen_t *in) {
     ui.gen_freq_hz = in->freq_hz;
     ui.gen_duty_percent = in->duty_percent;
     ui.gen_amp_tenths_v = in->amp_tenths_v;
-    gen_freq_sync_editor_unit();
     if (wave_changed && ui.gen_wave == SIGGEN_WAVE_ARBITRARY) {
         ui.gen_param = GEN_PARAM_FREQ;
         arb_scan_files();
@@ -12288,6 +12555,7 @@ uint8_t ui_remote_gen_set(const ui_remote_gen_t *in) {
         }
         arb_load_waveform();
     }
+    gen_user_enabled = in->running; // restored after a visit to the multimeter
     gen_running = in->running;
     if (ui.mode == UI_MODE_GEN) {
         ui.running = gen_running;

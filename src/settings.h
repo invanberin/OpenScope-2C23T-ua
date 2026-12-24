@@ -19,7 +19,9 @@ enum {
     SETTINGS_SCOPE_DISPLAY_COUNT = 3,
     SETTINGS_SCOPE_CURSOR_COUNT = 3,
     SETTINGS_SCOPE_TRIGGER_COUNT = 4,
-    SETTINGS_SCOPE_MEASURE_COUNT = 6,
+    SETTINGS_SCOPE_MEASURE_COUNT = 13,
+    SETTINGS_SCOPE_ANALYSIS_ROWS = 7, // the 7th: Acquisition on older boards, fork's averaging on HW4.0
+    SETTINGS_SCOPE_MAX_READOUTS = 8,
     SETTINGS_SIGGEN_WAVE_COUNT = 16,
     SETTINGS_SIGGEN_PARAM_COUNT = 4,
     SETTINGS_SIGGEN_FREQ_UNIT_COUNT = 3,
@@ -70,14 +72,14 @@ typedef struct {
     uint8_t scope_vdiv[SETTINGS_SCOPE_CHANNEL_COUNT];
     uint8_t scope_coupling_dc[SETTINGS_SCOPE_CHANNEL_COUNT];
     int8_t scope_ch_pos[SETTINGS_SCOPE_CHANNEL_COUNT];
-    uint8_t scope_measure_mask[SETTINGS_SCOPE_CHANNEL_COUNT];
+    uint16_t scope_measure_mask[SETTINGS_SCOPE_CHANNEL_COUNT];
     int8_t scope_h_value_pos;
     uint8_t scope_h_value_timebase;
     uint8_t siggen_wave;
     uint8_t siggen_param;
     uint8_t siggen_duty_percent;
     uint8_t siggen_amp_tenths_v;
-    uint8_t siggen_freq_unit;
+    uint8_t siggen_freq_unit; // Retained for older firmware; the editor now uses Hz.
     uint8_t siggen_running;
     uint32_t siggen_freq_hz;
     uint16_t scope_bias[SETTINGS_SCOPE_CHANNEL_COUNT][SETTINGS_SCOPE_RANGE_COUNT];

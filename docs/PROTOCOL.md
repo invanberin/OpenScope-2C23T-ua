@@ -6,7 +6,7 @@ and never sends anything unasked. Errors are `ERR,<reason>`.
 
 The version in parentheses is the first firmware build that has the command.
 
-**Branch u2.0** (on upstream v2026.12.4, **not tested on a device**): the same commands, with these differences.
+**Branches u2.0 and u2.1** (on upstream v2026.12.4 and v2026.12.10, **not tested on a device**): the same commands, with these differences.
 - USB IDs: `COM` mode is `2E3C:5722` ("OpenScope COM"); `DISK+COM` keeps upstream's `2E3C:5720`
   ("Runtime Storage"); `DISK` (`2E3C:5723`) has no port.
 - The port also carries upstream's own CDC protocol (`MODE:`, `KEY:`, `GEN:`, `UPD?`, `SHOT`, `SCOPE:…`,
@@ -17,6 +17,8 @@ The version in parentheses is the first firmware build that has the command.
   12 DC-LO-CURR, 13 TEMP-F. `DMM:MODE` still accepts 0..7.
 - `SETTINGS?` fields are the same; `<averaging>` is set in the scope's Analytical / Math menu.
 - `CAL:ZERO` runs upstream's baseline calibration (see below).
+- u2.1: min, max and Vpp describe the whole latest record (u2.0 averaged them over 10 frames). A capture zoomed on
+  the instrument is reported by `SCOPE?` as the zoomed window, with the true time per point.
 
 ## Device and state
 

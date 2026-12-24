@@ -53,11 +53,11 @@ boot_export_result_t usb_msc_export_bootloader(const char *version,
     return BOOT_EXPORT_OK;
 }
 
-void scope_hw_configure_channels(uint8_t tb, uint8_t r0, uint8_t r1,
+void scope_hw_configure_channels(scope_sampling_t plan, uint8_t r0, uint8_t r1,
                                  uint8_t dc0, uint8_t dc1, uint16_t dac0, uint16_t dac1, uint8_t timer_roll) {
     (void)timer_roll;
     (void)r0; (void)r1; (void)dc0; (void)dc1; (void)dac0; (void)dac1;
-    fpga_write_scope_timing(50000u + tb);
+    fpga_write_scope_timing(50000u + plan.timebase);
 }
 void scope_hw_arm(void) {}
 void scope_hw_set_offsets(uint16_t ch1_dac, uint16_t ch2_dac) { (void)ch1_dac; (void)ch2_dac; }
@@ -89,10 +89,8 @@ uint8_t scope_hw_read_capture(uint8_t *dst, uint16_t len, uint8_t tb) {
 uint8_t scope_hw_capture_point(uint8_t sample[2], uint8_t tb) {
     (void)sample; (void)tb; return 0;
 }
-uint8_t scope_hw_slow_snapshot(uint8_t *ch1, uint8_t *ch2, uint16_t max,
-                               uint8_t force, uint16_t *count, uint16_t *seq) {
-    (void)force;
-    (void)ch1; (void)ch2; (void)max; (void)count; (void)seq; return 0;
+uint8_t scope_hw_slow_take(scope_roll_point_t *point) {
+    (void)point; return 0;
 }
 
 uint8_t arb_file_count(void) { return available_files; }
@@ -113,8 +111,10 @@ int32_t dmm_value_fixed_units(void) { return 0; }
 const char *dmm_value_text(void) { return ""; }
 const char *dmm_unit_text(void) { return ""; }
 uint8_t dmm_unit_is_fahrenheit(void) { return 0; }
+uint8_t dmm_reading_is_ac(void) { return 0; }
 const char *dmm_status_text(void) { return ""; }
 uint8_t dmm_reading_is_real(void) { return 0; }
+uint8_t dmm_diode_continuity_active(void) { return 0; }
 uint8_t dmm_live_wire_active(void) { return 0; }
 void lcd_render(lcd_render_fn_t fn, void *ctx) { (void)fn; (void)ctx; }
 void lcd_defer_panel(uint8_t defer) { (void)defer; }
@@ -329,6 +329,26 @@ static void test_bode_ownership(void) {
     assert(timing_writes > writes);
 }
 
+static void test_generator_start(void) {
+    unsigned timing = timing_writes, uploads = buffer_writes;
+    uint32_t word = fpga_phase_increment(500000);
+    fpga_write_scope_timing(0x80000);
+    siggen_configure(1, SIGGEN_WAVE_SQUARE, 500000, 50, 33);
+    assert(buffer_writes == uploads + 1 && tuning_word == word && scope_span == 0x80000);
+    assert(timing_writes == timing + 2);
+    assert(tuning_at_buffer_write == (word | FPGA_DDS_HOLD_PHASE));
+    for (unsigned i = 0; i < FPGA_SAMPLE_COUNT; ++i)
+        assert(output_buffer[i] == (i < FPGA_SAMPLE_COUNT/2 ? 255 : 0));
+    timing = timing_writes;
+    siggen_configure(1, SIGGEN_WAVE_SQUARE, 500000, 50, 33);
+    assert(timing_writes == timing && buffer_writes == uploads + 1);
+    siggen_set_frequency(1000000);
+    assert(timing_writes == timing + 1 && tuning_word == fpga_phase_increment(1000000));
+    assert(buffer_writes == uploads + 1);
+    siggen_shutdown();
+    assert_zero_output();
+}
+
 static void test_sine_retune(void) {
     uint8_t expected[FPGA_SAMPLE_COUNT];
     siggen_configure(1, SIGGEN_WAVE_SINE, 1000, 50, 33);
@@ -418,9 +438,60 @@ static void test_sweep_off_restores_carrier(void) {
 static void test_frequency_step_redraws_card(void) {
     setup();
     ui.gen_param = GEN_PARAM_FREQ;
-    gen_freq_edit_pos = 0;
+    gen_freq_edit_pos = GEN_FREQ_EDIT_DIGITS - 1u;
     assert(gen_adjust_current_value(1, 0) == 2);
-    assert(ui.gen_freq_hz != 1000u);
+    assert(ui.gen_freq_hz == 1001u);
+    siggen_shutdown();
+}
+
+static void test_frequency_editor_hz(void) {
+    const uint32_t panel_up = KEY_DOWN, panel_down = KEY_UP;
+    char digits[GEN_FREQ_EDIT_DIGITS + 1u];
+    setup();
+    ui_gen_set_wave(SIGGEN_WAVE_SQUARE);
+    ui_handle_keys(KEY_MOVE);
+    ui_handle_keys(KEY_F2);
+    assert(ui.gen_param == GEN_PARAM_FREQ && gen_freq_edit_pos == 0);
+
+    for (uint32_t step = 1000000, pos = 0; step; step /= 10, ++pos) {
+        assert(ui.gen_param == GEN_PARAM_FREQ && gen_freq_edit_pos == pos);
+        ui_gen_set_frequency(1);
+        ui_handle_keys(panel_up);
+        assert(ui_gen_frequency() == 1 + step && tuning_word == fpga_phase_increment(1 + step));
+        if (step > 1) ui_handle_keys(pos & 1u ? KEY_F2 : KEY_RIGHT);
+    }
+
+    ui_gen_set_frequency(9999);
+    format_gen_freq_digits(digits);
+    assert(!strcmp(digits, "0009999"));
+    ui_handle_keys(panel_up);
+    assert(ui_gen_frequency() == 10000);
+    ui_handle_keys(panel_down);
+    assert(ui_gen_frequency() == 9999);
+
+    ui_gen_set_frequency(1250000);
+    ui_handle_keys(panel_up);
+    assert(ui_gen_frequency() == 1250001);
+    format_gen_freq_digits(digits);
+    assert(!strcmp(digits, "1250001"));
+
+    ui_gen_set_frequency(1999999);
+    ui_handle_keys(panel_up);
+    ui_handle_keys(panel_up);
+    assert(ui_gen_frequency() == GEN_MAX_FREQ_HZ && tuning_word == fpga_phase_increment(GEN_MAX_FREQ_HZ));
+    format_gen_freq_digits(digits);
+    assert(!strcmp(digits, "2000000"));
+    ui_gen_set_frequency(1);
+    ui_handle_keys(panel_down);
+    assert(ui_gen_frequency() == GEN_MIN_FREQ_HZ);
+    format_gen_freq_digits(digits);
+    assert(!strcmp(digits, "0000001"));
+
+    ui_handle_keys(KEY_RIGHT);
+    assert(ui.gen_param == GEN_PARAM_DUTY && gen_freq_edit_pos == 0);
+    ui_handle_keys(KEY_F2);
+    ui_handle_keys(KEY_LEFT);
+    assert(ui.gen_param == GEN_PARAM_WAVE && ui_gen_frequency() == 1);
     siggen_shutdown();
 }
 
@@ -443,6 +514,7 @@ static void test_bode_units(void) {
 static void test_scope_vertical_keys(void) {
     setup();
     ui.mode = UI_MODE_SCOPE;
+    scope_ch_enabled[0] = scope_ch_enabled[1] = 1;
     ui_math_menu_visible = 0;
     const uint32_t panel_up = KEY_DOWN;
     const uint32_t panel_down = KEY_UP;
@@ -519,6 +591,117 @@ static void test_scope_vertical_keys(void) {
         assert(ui.scope_trigger_level == SCOPE_TRIGGER_RAW_MAX);
     }
     scope_clear_menus();
+}
+
+static void test_scope_direct_vdiv_keys(void) {
+    setup();
+    ui.mode = UI_MODE_SCOPE;
+    ui.scope_display = SCOPE_DISPLAY_YT;
+    ui_math_menu_visible = 0;
+    scope_clear_menus();
+    scope_ch_enabled[0] = scope_ch_enabled[1] = 1;
+    scope_vdiv_ch[0] = scope_vdiv_ch[1] = 5;
+    ui.active_ch = 2;
+    int8_t pos[2] = {scope_ch_pos[0], scope_ch_pos[1]};
+
+    ui_handle_keys(KEY_DOWN); // Physical up.
+    assert(scope_vdiv_ch[0] == 5 && scope_vdiv_ch[1] == 6);
+    ui_dispatch_keys(KEY_DOWN, 0); // Logical down over USB.
+    ui_handle_keys(KEY_DOWN | KEY_REPEAT);
+    assert(scope_vdiv_ch[0] == 5 && scope_vdiv_ch[1] == 5);
+    assert(scope_ch_pos[0] == pos[0] && scope_ch_pos[1] == pos[1]);
+
+    ui_handle_keys(KEY_CH1);
+    ui_handle_keys(KEY_F4);
+    assert(ui.scope_channel_menu && ui.scope_param == SCOPE_PARAM_GAIN);
+    ui_handle_keys(KEY_DOWN);
+    assert(scope_vdiv_ch[0] == 6 && scope_vdiv_ch[1] == 5);
+    ui_handle_keys(KEY_CH1);
+    scope_ch_enabled[0] = 0; // The only enabled channel takes priority.
+    ui_handle_keys(KEY_DOWN);
+    assert(scope_vdiv_ch[0] == 6 && scope_vdiv_ch[1] == 6);
+
+    ui.running = 0;
+    scope_frame_valid = 1;
+    ui_handle_keys(KEY_DOWN);
+    assert(scope_vdiv_ch[1] == 6 && scope_frame_valid);
+    ui.running = 1;
+    ui.scope_display = SCOPE_DISPLAY_XY;
+    ui_handle_keys(KEY_DOWN);
+    assert(scope_vdiv_ch[1] == 6 && scope_frame_valid);
+    ui.scope_display = SCOPE_DISPLAY_YT;
+    scope_vdiv_ch[1] = SCOPE_VDIV_COUNT - 1u;
+    ui_handle_keys(KEY_DOWN);
+    assert(scope_vdiv_ch[1] == SCOPE_VDIV_COUNT - 1u && scope_frame_valid);
+    scope_ch_enabled[1] = 0;
+    ui_handle_keys(KEY_UP);
+    assert(scope_vdiv_ch[0] == 6 && scope_vdiv_ch[1] == SCOPE_VDIV_COUNT - 1u && scope_frame_valid);
+}
+
+static void test_move_disabled_channel(void) {
+    setup();
+    ui.mode = UI_MODE_SCOPE;
+    ui.scope_display = SCOPE_DISPLAY_YT;
+    scope_clear_menus();
+    for (uint8_t ch = 0; ch < 2; ++ch) {
+        uint32_t key = ch ? KEY_CH2 : KEY_CH1;
+        scope_ch_enabled[0] = scope_ch_enabled[1] = 1;
+        ui_handle_keys(key);
+        ui_handle_keys(KEY_DOWN);
+        ui_handle_keys(key);
+        assert(!scope_ch_enabled[ch] && !scope_any_menu_open());
+        ui_handle_keys(KEY_MOVE);
+        assert(ui.scope_move_mode && ui.active_ch == 2u - ch && !scope_ch_enabled[ch]);
+        ui_handle_keys(KEY_MOVE);
+    }
+    scope_ch_enabled[0] = scope_ch_enabled[1] = 0;
+    ui_handle_keys(KEY_MOVE);
+    assert(!scope_any_menu_open() && !scope_ch_enabled[0] && !scope_ch_enabled[1]);
+    scope_ch_enabled[0] = scope_ch_enabled[1] = 1;
+}
+
+static void test_hold_keys(void) {
+    for (unsigned single = 0; single < 2; ++single) {
+        setup();
+        ui.mode = UI_MODE_SCOPE;
+        ui.scope_display = SCOPE_DISPLAY_YT;
+        ui.scope_trigger_mode = single ? SCOPE_TRIGGER_SINGLE : SCOPE_TRIGGER_NORMAL;
+        scope_clear_menus();
+        ui.running = 0;
+        scope_frame_valid = scope_trigger_locked = 1;
+        scope_h_pos = scope_h_value_pos = 0;
+        scope_trigger_offset = 700;
+        scope_vdiv_ch[0] = 5;
+        uint16_t before = scope_visible_sample_count();
+        uint16_t edge = scope_capture_window_start() + scope_trigger_screen_sample_pos();
+        uint32_t period = scope_sample_period_ns();
+        uint16_t id = scope_frame_id;
+        ui_handle_keys(KEY_RIGHT);
+        assert(scope_frame_held() && scope_trigger_locked && scope_frame_id == id);
+        assert(scope_view_timebase() == 8 && scope_safe_timebase() == 7);
+        assert(scope_visible_sample_count() > before && scope_sample_period_ns() == period);
+        assert(scope_capture_window_start() + scope_trigger_screen_sample_pos() == edge);
+        ui_scope_step_timebase(-1);
+        assert(!scope_hold_view.count && scope_visible_sample_count() == before);
+        ui_handle_keys(KEY_LEFT);
+        assert(scope_visible_sample_count() < before && scope_frame_held());
+        ui_scope_step_vdiv(0, 1);
+        ui_handle_keys(KEY_CH1);
+        ui_handle_keys(KEY_F4);
+        ui_handle_keys(KEY_DOWN);
+        assert(scope_vdiv_ch[0] == 5 && scope_frame_held());
+        ui_handle_keys(KEY_OK);
+        assert(ui.running && !scope_hold_view.count && scope_view_timebase() == 7);
+
+        scope_clear_menus();
+        ui.running = 0;
+        ui.scope_timebase = SCOPE_SLOW_ROLL_TIMEBASE_START;
+        scope_slow_roll_count = 135;
+        ui_handle_keys(KEY_LEFT);
+        assert(scope_frame_held() && scope_slow_roll_active() && scope_slow_roll_count == 135);
+        assert(!scope_hold_view.count);
+    }
+    scope_frame_valid = scope_trigger_locked = 0;
 }
 
 static void test_free_trigger_keys(void) {
@@ -973,11 +1156,42 @@ static void test_card_texts(void) {
         assert(!strcmp(text, freqs[i].shown));
     }
     format_gen_summary(text, "Sine", 33, 0);
-    assert(!strcmp(text, "Sine \xC2\xB7 3.3 V"));
+    assert(!strcmp(text, "Sine, 3.3 V"));
     format_gen_summary(text, "Sinker pulse", 5, 100);
-    assert(!strcmp(text, "Sinker pulse \xC2\xB7 0.5 V \xC2\xB7 100 %"));
+    assert(!strcmp(text, "Sinker pulse, 0.5 V, 100 %"));
     format_gen_summary(text, "", 12, 0);
     assert(!strcmp(text, "1.2 V"));
+}
+
+// Fork: a held capture zoomed on the device keeps a true time axis over USB; running again drops the zoom.
+static void test_remote_hold_zoom(void) {
+    static ui_remote_scope_t snap;
+    setup();
+    ui.mode = UI_MODE_SCOPE;
+    ui.overlay = UI_OVERLAY_NONE;
+    ui.scope_display = SCOPE_DISPLAY_YT;
+    scope_clear_hold_zoom();
+    ui.scope_timebase = 7;
+    ui.running = 0;
+    scope_frame_valid = 1;
+    ui_remote_scope_snapshot(&snap);
+    uint32_t period = snap.sample_period_ns;
+    assert(snap.valid && period);
+    uint16_t full = snap.count;
+    scope_step_hold_zoom(-1);
+    assert(scope_hold_view.count);
+    ui_remote_scope_snapshot(&snap);
+    assert(snap.count < full);
+    assert(snap.sample_period_ns * 50u >= period * 49u && snap.sample_period_ns * 50u <= period * 51u);
+    scope_step_hold_zoom(1);
+    scope_step_hold_zoom(1);
+    assert(scope_hold_view.count > full);
+    ui_remote_scope_snapshot(&snap);
+    assert(snap.sample_period_ns * 50u >= period * 49u && snap.sample_period_ns * 50u <= period * 51u);
+    assert(ui_remote_set_running(1, 0) == 0);
+    assert(ui.running && !scope_hold_view.count);
+    assert(ui_remote_set_running(1, 1) == 0 && ui.running && ui.scope_trigger_mode == SCOPE_TRIGGER_SINGLE);
+    ui.scope_trigger_mode = SCOPE_TRIGGER_AUTO;
 }
 
 int main(void) {
@@ -988,6 +1202,7 @@ int main(void) {
     assert_zero_output();
     siggen_shutdown();
     assert(buffer_writes == 1 && timing_writes == 1);
+    test_generator_start();
     test_mode_switches();
     test_generator_resumes_after_dmm();
     test_arbitrary_wave_focus();
@@ -999,6 +1214,7 @@ int main(void) {
     test_sweep_units();
     test_sweep_off_restores_carrier();
     test_frequency_step_redraws_card();
+    test_frequency_editor_hz();
     test_bode_units();
     test_mode_menu_keys();
     test_settings_export();
@@ -1011,6 +1227,10 @@ int main(void) {
     test_remote_mode_change_repaints();
     test_remote_generator_control();
     test_scope_vertical_keys();
+    test_scope_direct_vdiv_keys();
+    test_move_disabled_channel();
+    test_hold_keys();
+    test_remote_hold_zoom();
     test_free_trigger_keys();
     setup();
     ui.mode = UI_MODE_SCOPE;

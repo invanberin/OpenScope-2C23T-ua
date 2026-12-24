@@ -14,10 +14,10 @@ uint8_t text_alpha_count(const char *text);
 void normalize_plain_numeric_text(char text[10]);
 
 // Reading-card title in AUTO: the quantity the meter IC detected, named from
-// the wire unit ("KOHM" -> "Auto \xC2\xB7 Resistance"). The decoder reads no
-// AC/DC flag from the frame, so the title never claims AC or DC. "Auto
-// Detect" while the IC still shows AUTO or the unit is unknown.
-const char *dmm_auto_title(const char *unit, const char *value);
+// the wire unit ("KOHM" -> "Resistance"). For voltage readings, is_ac
+// (frame[2] bit 0) distinguishes "AC Voltage" from "DC Voltage". The softkey
+// shows AUTO separately. While searching or the unit is unknown: "Auto Detect".
+const char *dmm_auto_title(const char *unit, const char *value, uint8_t is_ac);
 // 3950 -> "3.95 V", 12340 -> "12.34 V" (truncated to hundredths).
 void format_millivolts(uint16_t mv, char out[8]);
 

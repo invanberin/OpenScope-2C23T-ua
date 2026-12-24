@@ -1,8 +1,9 @@
-# OpenScope-2C23T-ua — branch `u2.0`
+# OpenScope-2C23T-ua — branch `u2.1`
 
 Fork of [rosenrot00/OpenScope-2C23T](https://github.com/rosenrot00/OpenScope-2C23T) for the **FNIRSI 2C23T**.
 This branch puts the fork's additions (Ukrainian interface, USB modes, trace averaging, its own COM protocol
-and the desktop client) on top of upstream release **v2026.12.4**. The older fork line, based on upstream
+and the desktop client) on top of upstream release **v2026.12.10**. The latest released firmware is
+[`u2.0`](https://github.com/invanberin/OpenScope-2C23T-ua/tree/u2.0) on v2026.12.4. The older fork line, based on upstream
 `7dcf996`, is the default branch [`hw-v0.4`](https://github.com/invanberin/OpenScope-2C23T-ua/tree/hw-v0.4).
 
 Українською: [README.uk.md](README.uk.md).
@@ -11,17 +12,18 @@ and the desktop client) on top of upstream release **v2026.12.4**. The older for
 
 | What | Version | Download | On a device |
 |---|---|---|---|
-| Firmware, newest | **u2.0** (branch `u2.0`, on upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0)| quick check 2026-12-14: flashes, boots, menus, language switch; the rest not tested |
+| Firmware, in development | **u2.1** (this branch, on upstream v2026.12.10) | no release, build from source: `tools/build_hw4.sh` | never run on a device |
+| Firmware, newest release | **u2.0** (branch `u2.0`, on upstream v2026.12.4) | [v2026.12.4-u2.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.12.4-u2.0)| quick check 2026-12-14: flashes, boots, menus, language switch; the rest not tested |
 | Firmware, last tested | **u16** (branch `hw-v0.4`, on upstream `7dcf996`) | [v2026.10.1-u16](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u16) | tested |
 | Firmware | u17 (branch `hw-v0.4`) | [v2026.10.1-u17](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/v2026.10.1-u17) | not tested |
 | Desktop client | **2C23T Control 0.11.0** (Windows, Linux) | [pc-v0.11.0](https://github.com/invanberin/OpenScope-2C23T-ua/releases/tag/pc-v0.11.0) | 0.11.0 not tested; the 0.9.0 build starts on Windows |
 
 All releases: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases).
 
-> ## ⚠ Only a quick check on a device
-> On 2026-12-14 an instrument was flashed with this firmware for the first time: it **flashes, boots, the menus
-> work and the language switches**. The multimeter, oscilloscope and generator were only clicked through in the
-> menus, nothing was measured - **everything else is not tested.** The host tests and the firmware builds pass.
+> ## ⚠ u2.1 has never been run on a device
+> Only the host tests and the build pass. The previous u2.0 got a quick check on an instrument on 2026-12-14:
+> it flashes, boots, the menus work and the language switches; the multimeter, oscilloscope and generator were
+> only clicked through in the menus, nothing was measured.
 > Use it only if you are ready to go back to another firmware over IAP. The bootloader (`0x08000000`–`0x08006FFF`) is never touched.
 > Only **HW V0.4** (HW4.0 build, app at `0x08007000`) is targeted by this fork.
 >
@@ -55,20 +57,28 @@ The prompts are in Ukrainian.
 
 The script itself is tested only against simulators and has not been run on Windows.
 
-## What is added to upstream v2026.12.4
+## Moving from u2.0 to u2.1 and back
 
-| Area | Change on top of upstream v2026.12.4 | On a device |
+- Upstream changed the format of saved settings (two journal pages with a CRC). u2.1 reads u2.0 settings,
+  including the language, USB mode, averaging and zero calibration. Checked by a host test only.
+- **u2.0 cannot read the new format.** The first save of u2.1 goes to another page, so the old copy survives for
+  a while, but a few saves later it is erased. Going back to u2.0 may reset the settings: save the reply to
+  `CAL?` before flashing (`pc-client/calibrate_zero.py` saves the table too, but then starts a calibration).
+
+## What is added to upstream v2026.12.10
+
+| Area | Change on top of upstream v2026.12.10 | On a device |
 |---|---|---|
-| Language | Ukrainian interface (Settings → Language EN/UA); Cyrillic added to upstream's Inter fonts | switching tested 2026-12-14 |
+| Language | Ukrainian interface (Settings → Language EN/UA); Cyrillic added to upstream's Inter fonts | switching tested on u2.0, 2026-12-14 |
 | USB | Settings → USB: DISK+COM (upstream's USB ID `2E3C:5720`), COM only (`2E3C:5722`), DISK only (`2E3C:5723`); re-enumerates 1.2 s after the last change | not tested |
 | Scope | Trace averaging Off / 4 / 16 / 64 triggered frames (Analytical / Math menu, long `CH1`), `AVG` pill in the status bar | not tested |
 | Keys | UP/DOWN direction in the settings grid on HW V0.4 | not tested on this branch |
 | Timing | `delay_ms(1)` lasts 1 ms on HW4.0 | not tested on this branch |
-| Multimeter | Continuity: one beep per contact | not tested |
+| Multimeter | Continuity: one beep per contact (own handling instead of the short beeps of upstream v2026.12.10) | not tested |
 | PC protocol | The fork's text protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)) next to upstream's own CDC commands | not tested |
 | Diagnostics | Device event log (`LOG?`), loop and clock timing (`DIAG?`) | not tested |
 | Calibration | `CAL:ZERO` over COM starts upstream's baseline calibration (same as a long `AUTO`) | not tested |
-| PC client | [`pc-client/`](pc-client), **2C23T Control**: works with u17 and u2.0; scope cursors, spectrum (FFT), UART / I2C / SPI decoders, arbitrary waveform editor (draw or pick a shape, write the CSV to the device's disk) | simulator and synthetic signals only |
+| PC client | [`pc-client/`](pc-client), **2C23T Control**: works with u17 and u2.x; scope cursors, spectrum (FFT), UART / I2C / SPI decoders, arbitrary waveform editor (draw or pick a shape, write the CSV to the device's disk) | simulator and synthetic signals only |
 
 Desktop client **2C23T Control** for Windows and Linux without installing Python: [Releases](https://github.com/invanberin/OpenScope-2C23T-ua/releases) (tags `pc-v*`), description in
 [pc-client/README-PC.md](pc-client/README-PC.md).
@@ -102,18 +112,28 @@ These images come from the firmware's own 320×240 renderer (`make screenshots`)
 
 ## What This Adds
 
-In addition to the stock multimeter, oscilloscope, and signal generator functions, this firmware adds:
+These features extend the stock multimeter, oscilloscope, and signal generator.
+
+**★ Only available on `<HW4`. Not yet on HW4, testers needed.**
 
 - **Extended signal-generator waveforms:** sine, square, triangle, sawtooth, half wave, full wave, noise, DC, positive/reverse step, exponential rise/fall, multi-audio, sinker pulse, Lorentz, and arbitrary CSV waveforms.
-- **True RMS oscilloscope measurement** based on captured samples instead of the simplified stock-style approximation.
+- **Oscilloscope measurements:** choose up to eight readings per channel, including true RMS, AC RMS, period, duty cycle, pulse widths and rise/fall times.
+- **Measurement windows:** measure the full recording, the visible screen or the interval between the two time cursors, even during HOLD.
+- **Sub-sample trigger alignment:** steadier edges at fast timebases without changing the recorded samples.
+- **ROLL history:** changing V/div keeps earlier samples at their original voltage. Missed samples and settling gaps are left blank instead of joining unrelated points.
+- **FPGA hardware trigger ★:** AUTO, NORM and SINGLE use the hardware trigger at up to 50 MS/s. HW4 uses software triggering.
+- **Adaptive sampling ★:** the scope adjusts the sample rate to fit the timebase and trigger position.
+- **Single-channel capture ★:** turn one channel off to record 4,096 samples on the other instead of 2,048 per channel.
+- **FPGA Peak Detect ★:** spot short pulses that would otherwise fall between stored samples at 50 µs/div through 20 ms/div. See [Oscilloscope Capture](#oscilloscope-capture).
 - **Oscilloscope Analytical / Math menu** opened by long-pressing `CH1`, with channel math, XY mode, trace hiding, FFT, and Bode plot tools.
-- **FFT spectrum view** with selectable window functions plus normal, averaging, and max-hold displays.
+- **Adaptive FFT spectrum:** selectable windows, averaging and max hold. Both hardware versions support up to 2,048 FFT points. Single-channel capture raises the limit to **4,096 points ★**.
 - **Signal-generator sweep and FM menu** opened by long-pressing `CH1`, with linear/logarithmic sweeps and sine, triangle, or square frequency modulation.
 - **Arbitrary waveform playback from CSV files** stored on the device's USB drive. See the ready-to-use [sine](examples/sine.csv) and [action-potential](https://github.com/user-attachments/files/29925821/HH.csv) examples.
 - **Modern interface** for every screen: a flat dark theme with rounded cards, anti-aliased Inter type, Lucide-style icons, proper unit symbols (Ω, µ, °C) and one colour per tool. See [Interface](#interface).
 - **Multimeter screen** with a large reading, a bar graph against the meter's current range (centred on zero in REL mode), a MIN / AVG / MAX row, and a dedicated live-wire card.
 - **Improved oscilloscope controls** with channel menus, trigger setup, move/cursor/measurement menus, rolling display, and clearer scale/readout handling.
-- **Oscilloscope hardware trigger:** On hardware revisions below 4.0 (`<HW4`), AUTO, NORM and SINGLE use the FPGA hardware trigger at up to 50 MS/s. HW4 still uses the software trigger; hardware triggering on HW4 needs testing.
+- **Oscilloscope quick controls:** While running in the main scope view, Left/Right adjusts time/div and Up/Down adjusts V/div for the highlighted channel. A short press of `AUTO` centers the 0 V marker when only one channel is enabled. Both channel traces use a one-pixel stroke in Y-T and Roll.
+- **Capture zoom:** In Y-T mode, use Left/Right during HOLD or after a SINGLE capture to inspect the stored samples. Zoom is limited to the recorded buffer. Press Play to resume at the original timebase. Rolling captures stay frozen at their original scale.
 - **Free-running acquisition:** press **TRIGGER**, then use **Up/Down** on **Mode** to select **FREE**. Unlike AUTO, FREE shows each finished acquisition without waiting for an edge. Switching back restores the previous source, edge and level. **Play** starts or holds acquisition without changing the selected trigger or cursor setting.
 - **Oscilloscope baseline calibration:** disconnect the signal and short each selected probe tip to its own ground. Hold `AUTO` in the scope to calibrate all nine voltage ranges on both channels, or open a channel menu first to calibrate only that channel. `MENU` cancels without replacing the previous calibration. This sets zero, not gain.
 - **Runtime USB mass storage** while the device is running.
@@ -133,11 +153,12 @@ Every tool uses one visual language: a status bar (tool name, USB, charging and 
 
 - **Main menu (`MENU`):** a 2×2 grid. Use the arrow keys (left/right and up/down) to choose and `‖▶` to open.
 - **Multimeter:** the four softkeys show the last selected measurement in each group, with the active group highlighted. Press its key again to cycle within the group. The temperature/live-wire key cycles through °C, °F and LIVE. HOLD and REL appear as tags on the reading card. Readings above 30 V AC or 60 V DC turn red and get a solid HIGH VOLTAGE tag (30–60 V DC: amber CAUTION). An open circuit or overload reads OL.
+- **Multimeter statistics:** press `CH1` to reset MIN / AVG / MAX.
 - **Bar graph:** the meter shows four digits, so its decimal point marks its current range ("12.35" V is on the 0–100 V range). The bar shows the reading against that range and only rescales when the meter changes range. Negative readings fill from the right on a −range…0 axis. In REL the bar is centred on zero and spans ±range. Temperature has no bar.
 - **Continuity:** in the Diode / Continuity mode the resistance stays the big number; below 50 Ω it turns green and a small CLOSED tag appears.
 - **Live wire:** put the red lead in the V jack and touch the probe tip to the wire. It is a single-probe phase check, so confirm with a voltage measurement.
 - **Oscilloscope:** a dotted graticule, numbered channel tags, a trigger-level tag with an edge icon, measurement pills, and a bottom bar with CH1/CH2 V/div, the timebase and RUN/HOLD/ROLL. The Analytical / Math, FFT and Bode views use the same style.
-- **Signal generator:** a waveform card with a live preview, an Output card (green when on), and digit-by-digit editors for frequency, duty cycle and amplitude.
+- **Signal generator:** a waveform card with a live preview, an Output card (green when on), and digit-by-digit editors for frequency, duty cycle and amplitude. The frequency editor uses seven digits in Hz, from `0,000,001` to `2,000,000`. Select a digit with left/right and adjust it with up/down. The separator commas are not editable.
 - **Settings:** tiles with icons and level meters, an info card (firmware version, hardware revision, free USB space), and rounded confirmation dialogs.
 
 ### Fonts, icons and screenshots
@@ -153,6 +174,14 @@ Every tool uses one visual language: a status bar (tool name, USB, charging and 
 
 - **Rendering every screen on a PC:** `make preview` writes the exact framebuffers to `build/preview/`, and `make screenshots` refreshes `docs/screenshots/` (needs Python with Pillow).
 
+## Oscilloscope Capture
+
+**Measurement windows:** Press `MEAS` and use Up/Down on the rightmost field to select `Record`, `Screen`, `T1-T2` or `OFF`. In `T1-T2`, use `CURSOR` to move the time cursors. A dash means there is not enough data for that reading. Live readings refresh up to four times per second independently of the traces. HOLD and SINGLE show the stopped record immediately.
+
+**Single-channel capture ★:** In Y-T Sample mode, turn one channel OFF in its channel menu. Hiding a trace does not turn off its channel. The extra memory doubles the record length, not the 50 MS/s maximum sample rate.
+
+**Peak Detect ★:** Long-press `CH1`, select **Acquisition** and use Left/Right to switch from **Sample** to **Peak Detect**. The FPGA saves the minimum and maximum of each interval. Only Vmin, Vmax and Vpp are available from this envelope. Trigger mode is independent. **Peak (idle)** means the scope is using ordinary samples outside the supported timebases or for analysis. Power-up defaults to Sample.
+
 ## FFT Spectrum
 
 The oscilloscope includes an FFT spectrum view for inspecting the dominant frequency and harmonic content of the captured signal.
@@ -163,10 +192,12 @@ To open it:
 2. Long-press `CH1` to open the `Analytical / Math` menu.
 3. Use the up/down arrow keys to move through the menu items.
 4. Use the left/right arrow keys to change the selected item.
-5. Set `FFT MODE` to `CH1 ENABLED` or `CH2 ENABLED`.
+5. Set `Plot` to `FFT CH1` or `FFT CH2` for an enabled input.
 6. Press the center `OK/HOLD` button or `MENU` to close the menu.
 
-Use the regular oscilloscope channel, voltage/div, and time/div controls to adjust the captured signal before viewing the spectrum.
+The FFT uses the consecutive raw samples in the visible time window, not a resampled display trace. It rounds the transform length up to a power of two (minimum 256), filling the rest with zeros. Padding does not add measured data. For example, at 10 µs/div with a centered trigger on `<HW4`, a single channel provides 3,600 visible samples for a 4,096-point FFT ★.
+
+Use a longer time window to distinguish closely spaced frequencies, or a shorter one to see higher frequencies. The scale and cursors follow the actual sample rate. Each column shows its strongest bin; the peak readout uses the bin frequency, not the pixel position. The Bode sweep uses a separate 256-point phase measurement.
 
 Screenshots of the FFT view can be added here.
 
@@ -206,12 +237,12 @@ make release
 
 Output files:
 
-- `dist/F2C23T-v2026.12.4-08008000.bin`
-- `dist/F2C23T-v2026.12.4-HW4.0-08007000.bin`
+- `dist/F2C23T-v2026.12.10-08008000.bin`
+- `dist/F2C23T-v2026.12.10-HW4.0-08007000.bin`
 
 Each image is checked against the flash layout it was built for, and the build
 fails if it does not fit its slot, if it would overlap the update staging area
-or the settings page, or if the staging area would cross a flash bank boundary.
+or the settings pages, or if the staging area would cross a flash bank boundary.
 `docs/memory-map.md` describes the layout and why the bank boundary matters.
 
 If no Rust toolchain provides `rust-lld`, point the build at the system LLVM linker:
@@ -246,8 +277,8 @@ This function never erases or programs the MCU's internal flash and never change
 
 Download the correct `.bin` file from the release assets:
 
-- Use `F2C23T-v2026.12.4-08008000.bin` if your device did **not** already have firmware `2.1.0` installed.
-- Use `F2C23T-v2026.12.4-HW4.0-08007000.bin` if your device already came with, or was already running, firmware `2.1.0`.
+- Use `F2C23T-v2026.12.10-08008000.bin` if your device did **not** already have firmware `2.1.0` installed.
+- Use `F2C23T-v2026.12.10-HW4.0-08007000.bin` if your device already came with, or was already running, firmware `2.1.0`.
 
 When upgrading to v2026.11.4, saved settings and user calibration from older OpenScope builds are not carried over. The new settings signature prevents data from another firmware from being interpreted as OpenScope settings.
 
@@ -314,7 +345,7 @@ The running firmware and update status can also be read over the USB serial
 port. A staging error stays available until the next update attempt or restart:
 
 ```
-VER?  ->  $VER,v2026.12.4,HW4.0
+VER?  ->  $VER,v2026.12.10,HW4.0
 UPD?  ->  $UPD,<state>,<error>,<bytes staged>,<expected size>
 ```
 

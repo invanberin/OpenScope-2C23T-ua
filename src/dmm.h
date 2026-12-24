@@ -40,9 +40,12 @@ int32_t dmm_value_fixed_units(void);
 const char *dmm_value_text(void);
 const char *dmm_unit_text(void);
 uint8_t dmm_unit_is_fahrenheit(void);
+uint8_t dmm_reading_is_ac(void);
 const char *dmm_status_text(void);
 const char *dmm_mode_name(void);
 uint8_t dmm_reading_is_real(void);
 uint8_t dmm_live_wire_active(void);
 uint8_t dmm_diode_continuity_active(void);
+// A complete frame is waiting for dmm_poll().
+uint8_t dmm_frame_pending(void);
 void dmm_uart_irq_handler(void);

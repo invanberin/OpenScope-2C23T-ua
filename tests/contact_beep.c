@@ -72,6 +72,8 @@ void board_loop_mark(void) {}
 void board_power_off(void) {}
 void delay_ms(uint32_t ms) { (void)ms; }
 void dmm_init(void) {}
+uint8_t dmm_frame_pending(void) { return 0; }
+void ui_dmm_send_usb_telemetry(void) {}
 dmm_frame_result_t dmm_poll(void) { return DMM_FRAME_NONE; }
 uint8_t dmm_tick(uint32_t ms) { (void)ms; return 0; }
 void fw_update_service(void) {}

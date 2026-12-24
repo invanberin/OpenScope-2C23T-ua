@@ -42,8 +42,8 @@ uint8_t arb_file_count(void) { return 0; }
 const char *arb_file_name(uint8_t index) { (void)index; return ""; }
 // Mode switches touch the generator, scope and USB: no hardware on the host.
 void gpio_config_mask(uint32_t base, uint16_t mask, uint8_t cfg) { (void)base; (void)mask; (void)cfg; }
-void scope_hw_configure_channels(uint8_t timebase, uint8_t ch1_vdiv, uint8_t ch2_vdiv, uint8_t ch1_dc, uint8_t ch2_dc, uint16_t ch1_dac, uint16_t ch2_dac, uint8_t timer_roll) {
-    (void)timebase; (void)ch1_vdiv; (void)ch2_vdiv; (void)ch1_dc; (void)ch2_dc; (void)ch1_dac; (void)ch2_dac; (void)timer_roll;
+void scope_hw_configure_channels(scope_sampling_t plan, uint8_t ch1_vdiv, uint8_t ch2_vdiv, uint8_t ch1_dc, uint8_t ch2_dc, uint16_t ch1_dac, uint16_t ch2_dac, uint8_t timer_roll) {
+    (void)plan; (void)ch1_vdiv; (void)ch2_vdiv; (void)ch1_dc; (void)ch2_dc; (void)ch1_dac; (void)ch2_dac; (void)timer_roll;
 }
 void scope_hw_slow_start(uint8_t timebase) { (void)timebase; }
 void scope_hw_slow_stop(void) {}
@@ -73,7 +73,10 @@ static void render(ui_render_job_t job) {
     current_render_job = job;
     full_scene_clear = 0;
     memcpy(previous_frame, frame_buffer, sizeof(previous_frame));
-    lcd_render(ui_render_dispatch, 0);
+    if (ui.mode == UI_MODE_SCOPE && ui.overlay == UI_OVERLAY_NONE && job != UI_RENDER_BATTERY)
+        scope_refresh_readouts();
+    if (dmm_prepare_render(job)) lcd_render(ui_render_dispatch, 0);
+    else dirty_reset();
 
     for (uint16_t y = 0; y < LCD_HEIGHT; ++y) {
         for (uint16_t x = 0; x < LCD_WIDTH; ++x) {
@@ -117,7 +120,7 @@ static void low_current_reading(const char digits[4], unsigned dots) {
 static void test_low_current_bar(void) {
     uint16_t y = DMM_CARD_Y + 115u;
     low_current_reading("5000", 0);
-    assert(!strcmp(dmm_display_value(), "5000.0000"));
+    assert(!strcmp(dmm_display_value(), "5000"));
     render(UI_RENDER_FULL);
     assert(frame_buffer[y * LCD_WIDTH + DMM_IN_X + 100u] == D_ACCENT);
     assert(frame_buffer[y * LCD_WIDTH + DMM_IN_X + 200u] == D_TRACK);
@@ -126,6 +129,106 @@ static void test_low_current_bar(void) {
     render(UI_RENDER_FULL);
     assert(frame_buffer[y * LCD_WIDTH + DMM_IN_X + 100u] == D_TRACK);
     assert(frame_buffer[y * LCD_WIDTH + DMM_IN_X + 200u] == D_ACCENT);
+}
+
+static void test_gen_frequency_layout(void) {
+    uint16_t digit_w = gfx_text_width(&font_medium, "0");
+    uint16_t comma_w = gfx_text_width(&font_medium, ",");
+    assert(5u + GEN_FREQ_EDIT_DIGITS * digit_w + 2u * comma_w + 2u + gfx_text_width(&font_small, "Hz") <= GEN_FREQ_CHIP_W - 4u);
+    assert(12u + GEN_DUTY_EDIT_DIGITS * digit_w + 2u + gfx_text_width(&font_medium, "%") <= GEN_DUTY_CHIP_W - 3u);
+    assert(18u + GEN_AMP_EDIT_DIGITS * digit_w + 2u + gfx_text_width(&font_medium, ".V") <= GEN_AMP_CHIP_W - 3u);
+    assert(GEN_OUTPUT_X + GEN_OUTPUT_W == LCD_WIDTH - GEN_PARAM_ROW_X);
+
+    ui.mode = UI_MODE_GEN;
+    ui.overlay = UI_OVERLAY_NONE;
+    ui.gen_wave = SIGGEN_WAVE_SQUARE;
+    ui.gen_param = GEN_PARAM_FREQ;
+    ui.gen_freq_hz = GEN_MAX_FREQ_HZ;
+    gen_freq_edit_pos = GEN_FREQ_EDIT_DIGITS - 1u;
+    render(UI_RENDER_FULL);
+    uint16_t first_digit = GEN_PARAM_ROW_X + GEN_WAVE_CHIP_W + GEN_PARAM_CHIP_GAP + 5u;
+    uint16_t commas[] = {first_digit + digit_w, first_digit + 4u * digit_w + comma_w};
+    uint16_t fill = gfx_blend(D_GEN, D_BG, 3);
+    for (size_t i = 0; i < sizeof(commas) / sizeof(commas[0]); ++i) {
+        unsigned ink = 0;
+        for (uint16_t y = Y_SOFT + 26u; y < Y_SOFT + 33u; ++y) {
+            for (uint16_t x = commas[i]; x < commas[i] + comma_w; ++x) {
+                ink += frame_buffer[y * LCD_WIDTH + x] != fill;
+            }
+        }
+        assert(ink);
+    }
+    static const uint16_t gaps[] = {
+        GEN_PARAM_ROW_X + GEN_WAVE_CHIP_W,
+        GEN_PARAM_ROW_X + GEN_WAVE_CHIP_W + GEN_PARAM_CHIP_GAP + GEN_FREQ_CHIP_W,
+        GEN_OUTPUT_X - GEN_PARAM_CHIP_GAP,
+    };
+    for (uint16_t y = Y_SOFT + 4u; y < Y_SOFT + 36u; ++y) {
+        for (size_t i = 0; i < sizeof(gaps) / sizeof(gaps[0]); ++i) {
+            for (uint16_t x = gaps[i]; x < gaps[i] + GEN_PARAM_CHIP_GAP; ++x) {
+                assert(frame_buffer[y * LCD_WIDTH + x] == D_BG);
+            }
+        }
+    }
+}
+
+static void assert_dmm_matches_full(void) {
+    render(UI_RENDER_FULL);
+    assert(!memcmp(previous_frame, frame_buffer, sizeof(previous_frame)));
+}
+
+static void test_dmm_damage(void) {
+    low_current_reading("5000", 0);
+    dmm_stats_update();
+    dmm_running_add(&dmm_stats.run, 4000 * DMM_VALUE_SCALE);
+    dmm_running_add(&dmm_stats.run, 6000 * DMM_VALUE_SCALE);
+    render(UI_RENDER_FULL);
+    dmm_running_add(&dmm_stats.run, 5000 * DMM_VALUE_SCALE + 4);
+    render(UI_RENDER_DMM_READING);
+    assert(!dirty_count);
+    dmm_running_add(&dmm_stats.run, 5900 * DMM_VALUE_SCALE);
+    render(UI_RENDER_DMM_READING);
+    assert(dmm_damage == (DMM_DRAW_STAT << 1) && dirty_count == 1);
+    assert(dirty_rects[0].x0 == DMM_X + DMM_STAT_STEP && dirty_rects[0].y0 == DMM_STATS_Y);
+    assert_dmm_matches_full();
+
+    low_current_reading("5001", 0);
+    render(UI_RENDER_DMM_READING);
+    assert((dmm_damage & DMM_DRAW_CARD) == DMM_DRAW_VALUE);
+    assert_dmm_matches_full();
+    low_current_reading("1234", 2);
+    render(UI_RENDER_DMM_READING);
+    assert(dmm_damage & DMM_DRAW_BAR);
+    assert_dmm_matches_full();
+
+    dmm_wire_mode = ui.dmm_mode = DMM_MODE_DCV;
+    strcpy(dmm_unit, "V");
+    strcpy(dmm_value, "1.000");
+    assert(parse_fixed_units(dmm_value, &dmm_value_fixed));
+    dmm_toggle_hold();
+    assert(dmm_hold_active);
+    render(UI_RENDER_FULL);
+    strcpy(dmm_value, "2.000");
+    assert(parse_fixed_units(dmm_value, &dmm_value_fixed));
+    render(UI_RENDER_DMM_READING);
+    assert(!dirty_count);
+    strcpy(dmm_value, "65.00");
+    assert(parse_fixed_units(dmm_value, &dmm_value_fixed));
+    render(UI_RENDER_DMM_READING);
+    assert((dmm_damage & DMM_DRAW_CARD) == DMM_DRAW_CARD);
+    assert_dmm_matches_full();
+
+    ui.dmm_mode = DMM_MODE_LIVE;
+    dmm_live_wire_alert = 0;
+    render(UI_RENDER_FULL);
+    render(UI_RENDER_DMM_READING);
+    assert(!dirty_count);
+    dmm_live_wire_alert = 1;
+    render(UI_RENDER_DMM_READING);
+    assert(dirty_count > 0);
+    assert_dmm_matches_full();
+    dmm_live_wire_alert = 0;
+    dmm_toggle_hold();
 }
 
 static void test_bar_ratios(void) {
@@ -360,19 +463,51 @@ static void test_scope_trace_columns(void) {
     scope_column_t columns[sizeof(samples)];
     for (unsigned i=0; i<sizeof(samples); ++i)
         columns[i] = scope_column(samples[i], samples[i + (i+1u < sizeof(samples))]);
-    for (uint8_t extra = 0; extra <= 1; ++extra) {
-        memset(frame_buffer, 0, sizeof(frame_buffer));
-        host_display_begin_render();
-        scope_draw_columns(columns, sizeof(samples), 9, 29, 216, extra, C_CH1);
-        for (unsigned x = 0; x < LCD_WIDTH; ++x) {
-            for (unsigned y = 0; y < LCD_HEIGHT; ++y) {
-                int lit = 0;
-                if (x >= 9 && x < 311 && y >= 29 && y <= 216) {
-                    unsigned i = x - 9, a = samples[i];
-                    unsigned b = i + 1 < sizeof(samples) ? samples[i + 1] : a;
-                    lit = y >= (a < b ? a : b) && y <= (a > b ? a : b) + extra;
-                }
-                assert(frame_buffer[y * LCD_WIDTH + x] == (lit ? C_CH1 : 0));
+    memset(frame_buffer, 0, sizeof(frame_buffer));
+    host_display_begin_render();
+    scope_draw_columns(columns, sizeof(samples), 9, 29, 216, C_CH1);
+    for (unsigned x = 0; x < LCD_WIDTH; ++x) {
+        for (unsigned y = 0; y < LCD_HEIGHT; ++y) {
+            int lit = 0;
+            if (x >= 9 && x < 311 && y >= 29 && y <= 216) {
+                unsigned i = x - 9, a = samples[i];
+                unsigned b = i + 1 < sizeof(samples) ? samples[i + 1] : a;
+                lit = y >= (a < b ? a : b) && y <= (a > b ? a : b);
+            }
+            assert(frame_buffer[y * LCD_WIDTH + x] == (lit ? C_CH1 : 0));
+        }
+    }
+}
+
+static void test_single_pixel_traces(void) {
+    ui.mode = UI_MODE_SCOPE;
+    ui.overlay = UI_OVERLAY_NONE;
+    ui.chrome_visible = ui.softkeys_ms = 0;
+    ui.scope_display = SCOPE_DISPLAY_YT;
+    ui.scope_afterglow = 0;
+    ui.scope_cursor_mode = SCOPE_CURSOR_OFF;
+    ui.scope_trigger_mode = SCOPE_TRIGGER_FREE;
+    scope_clear_menus();
+    scope_math_mode = scope_hide_traces = scope_fft_src = scope_measure_visible = 0;
+    scope_ch_enabled[0] = scope_ch_enabled[1] = ui.running = scope_frame_valid = 1;
+    scope_ch_pos[0] = scope_ch_pos[1] = 0;
+    scope_h_pos = scope_roll_display_offset = 0;
+    memset(scope_samples, 128, sizeof(scope_samples));
+    memset(scope_slow_roll_raw, 128, sizeof(scope_slow_roll_raw));
+    scope_slow_roll_count = SCOPE_SLOW_ROLL_MAX_POINTS;
+
+    for (uint8_t roll = 0; roll < 2; ++roll) {
+        ui.scope_timebase = roll ? SCOPE_TIMEBASE_COUNT - 1u : SCOPE_TIMEBASE_DEFAULT;
+        assert(scope_slow_roll_active() == roll);
+        scope_trace_invalidate();
+        render(UI_RENDER_FULL);
+        for (uint8_t ch = 0; ch < 2; ++ch) {
+            int16_t y = scope_channel_base_center_for(ch);
+            uint16_t color = ch ? C_CH2 : C_CH1;
+            for (unsigned x = PLOT_X + 20u; x < PLOT_X + PLOT_W - 20u; ++x) {
+                assert(frame_buffer[y * LCD_WIDTH + x] == color);
+                assert(frame_buffer[(y - 1) * LCD_WIDTH + x] != color);
+                assert(frame_buffer[(y + 1) * LCD_WIDTH + x] != color);
             }
         }
     }
@@ -380,7 +515,7 @@ static void test_scope_trace_columns(void) {
 
 static void test_dense_trace(void) {
     scope_column_t cols[4];
-    scope_plot_window_t w = {100, 13, 0};
+    scope_plot_window_t w = {.start = 100, .count = 13};
     ui.scope_display = SCOPE_DISPLAY_YT;
     scope_frame_valid = 1;
     memset(scope_samples, 128, sizeof(scope_samples));
@@ -425,16 +560,10 @@ static unsigned check_scope_pixels(int partial) {
     return width;
 }
 
-// The hardware snapshot presents the ring in chronological order to the UI.
 static void append_roll_snapshot_point(uint8_t a, uint8_t b) {
-    if (scope_slow_roll_count == SCOPE_SLOW_ROLL_MAX_POINTS) {
-        --scope_slow_roll_count;
-        for (unsigned ch = 0; ch < 2; ++ch)
-            memmove(scope_slow_roll_raw[ch], scope_slow_roll_raw[ch] + 1, scope_slow_roll_count);
-    }
-    scope_slow_roll_raw[0][scope_slow_roll_count] = a;
-    scope_slow_roll_raw[1][scope_slow_roll_count++] = b;
+    roll_append(&roll_front, &(scope_roll_point_t){{a, b}, 0});
     ++scope_slow_roll_seq;
+    scope_slow_roll_update_stats();
 }
 
 static void test_roll_damage(void) {
@@ -454,7 +583,6 @@ static void test_roll_damage(void) {
     for (unsigned i = 0; i < SCOPE_SLOW_ROLL_MAX_POINTS + 27; ++i) {
         append_roll_snapshot_point(i % 31 ? 75 + i % 110 : 255, 170 - i % 85);
         if (i % 9 == 0 || i == SCOPE_SLOW_ROLL_MAX_POINTS - 1) {
-            scope_min_raw[0] = i % 2 ? 0 : 75;
             check_scope_pixels(i != 0);
         }
     }
@@ -479,7 +607,7 @@ static void test_roll_damage(void) {
     // A flat input still extends to the new point; it does not repaint the grid.
     ui.scope_timebase = SCOPE_TIMEBASE_COUNT - 1;
     scope_roll_display_offset = 0;
-    scope_slow_roll_count = 0;
+    scope_slow_roll_reset();
     append_roll_snapshot_point(128, 128);
     check_scope_pixels(0);
     append_roll_snapshot_point(128, 128);
@@ -509,14 +637,11 @@ static void test_roll_trigger_tag_follows_pills(void) {
     scope_measure_mask[0] = scope_measure_mask[1] =
         (uint8_t)(scope_measure_bit(SCOPE_MEASURE_VPP) | scope_measure_bit(SCOPE_MEASURE_VMAX) |
                   scope_measure_bit(SCOPE_MEASURE_VMIN));
-    scope_measure_hist_ready = 0; // values come straight from scope_min_raw/scope_max_raw
+    scope_measure_hist_ready = 0;
     ui.scope_trigger_mode = SCOPE_TRIGGER_AUTO;
     ui.scope_trigger_source = 1; // CH1
     ui.scope_trigger_level = SCOPE_TRIGGER_RAW_MIN; // lowest line: the tag hits the CH2 pills
-    scope_min_raw[0] = 100; scope_max_raw[0] = 120;
-    scope_min_raw[1] = 100; scope_max_raw[1] = 120;
-    scope_slow_roll_count = scope_slow_roll_seq = 0;
-    scope_roll_display_offset = 0;
+    scope_slow_roll_reset();
     scope_painted.valid = 0;
     for (unsigned i = 0; i < POINTS; ++i) {
         append_roll_snapshot_point(FLAT_RAW, FLAT_RAW);
@@ -525,8 +650,8 @@ static void test_roll_trigger_tag_follows_pills(void) {
     append_roll_snapshot_point(FLAT_RAW, FLAT_RAW);
     check_scope_pixels(1); // nothing but the new tail changes
 
-    scope_max_raw[1] = 255; // CH2 Vpp and Vmax become "CLIP": the pills get narrower
-    append_roll_snapshot_point(FLAT_RAW, FLAT_RAW);
+    append_roll_snapshot_point(FLAT_RAW, 255); // CH2 Vpp and Vmax become "CLIP".
+    assert(scope_levels[1].high_clip);
     ui_render_job(UI_RENDER_SCOPE_FRAME); // partial, or full if the fix falls back to one
     memcpy(previous_frame, frame_buffer, sizeof(previous_frame));
     lcd_render(ui_render_dispatch, 0); // reference: everything redrawn
@@ -538,7 +663,6 @@ static void test_roll_trigger_tag_follows_pills(void) {
         }
     }
     assert(!memcmp(previous_frame, frame_buffer, sizeof(previous_frame)));
-    scope_max_raw[1] = 120;
 }
 
 static void assert_measure_pill_rows(unsigned ch, unsigned top) {
@@ -660,6 +784,52 @@ static void setup_block_scope(void) {
     ui_render_job(UI_RENDER_MODE_CONTENT);
 }
 
+static void test_scope_readout_clock(void) {
+    setup_block_scope();
+    scope_measure_gate = MEAS_RECORD;
+    scope_readouts.delay_ms = 0;
+    scope_compute_stats();
+    scope_refresh_readouts();
+    const scope_readout_t *row = &scope_readouts.row[0][0];
+    assert(scope_readouts.count[0] == 1 && row->measure == SCOPE_MEASURE_VPP);
+    const char *value = row->value;
+    char before[sizeof(row->value)];
+    strcpy(before, value);
+    scope_samples[1000] = 170;
+    ++scope_frame_id;
+    scope_compute_stats();
+    assert(scope_readout_vpp(0) > 0); // Live measurements must not wait on the display.
+    scope_elapse_readouts(249);
+    scope_refresh_readouts();
+    assert(!strcmp(value, before) && !scope_readouts.changed[0] && scope_readouts.pending);
+    scope_elapse_readouts(1);
+    scope_refresh_readouts();
+    assert(strcmp(value, before) && scope_readouts.changed[0] && !scope_readouts.pending);
+    scope_samples[1000] = 128;
+    ++scope_frame_id;
+    scope_compute_stats();
+    ui.running = 0;
+    scope_refresh_readouts();
+    assert(!strcmp(value, before));
+    scope_elapse_readouts(1000);
+    assert(!scope_readouts.delay_ms);
+
+    // Reuse a row for a different measurement inside the refresh interval.
+    ui.running = 1;
+    scope_refresh_readouts();
+    scope_measure_mask[0] = scope_measure_bit(SCOPE_MEASURE_FREQ) | scope_measure_bit(SCOPE_MEASURE_FALL);
+    scope_ch_enabled[1] = 0;
+    scope_refresh_readouts();
+    assert(scope_readouts.layout_changed && scope_readouts.count[0] == 2);
+    assert(scope_readouts.count[1] == 0 && !scope_readouts.widest[1]);
+    assert(row->measure == SCOPE_MEASURE_FREQ && row[1].measure == SCOPE_MEASURE_FALL);
+    assert(row->width == scope_pill_width("Freq", row->value));
+    assert(row[1].width == scope_pill_width("Fall", row[1].value));
+    assert(scope_readouts.widest[0] == (row->width > row[1].width ? row->width : row[1].width));
+    scope_refresh_readouts();
+    assert(!scope_readouts.layout_changed && !scope_readouts.changed[0]);
+}
+
 static void test_block_damage(void) {
     setup_block_scope();
     scope_compute_stats();
@@ -691,6 +861,9 @@ static void test_fft_history_per_capture(void) {
     scope_fft_display = 0;
     ui_render_job(UI_RENDER_SCOPE_FRAME);
     unsigned peak = fft_result.peak;
+    assert(fft_result.size >= scope_visible_sample_count() && fft_result.size <= FFT_ADC_MAX);
+    assert(fft_result.peak_bin == fft_result.size / 16u);
+    assert(fft_result.peak_label_hz == (uint32_t)(62500000.0f / scope_sample_interval_ns() + 0.5f));
     float ref = fft_history[peak];
     assert(ref > 0);
     scope_fft_display = 1;
@@ -713,6 +886,8 @@ int main(void) {
     test_held_arrow_does_not_race_through_meter_modes();
     test_menu_back_to_same_tool_keeps_state();
     test_low_current_bar();
+    test_gen_frequency_layout();
+    test_dmm_damage();
     test_bar_ratios();
     test_status_snapshot();
     test_fw_update_error_overlay_times_out();
@@ -722,12 +897,14 @@ int main(void) {
     test_trigger_labels();
     test_trigger_line_position();
     test_scope_trace_columns();
+    test_single_pixel_traces();
     test_dense_trace();
     test_roll_damage();
     test_roll_trigger_tag_follows_pills();
     test_scope_measure_softkey_layout();
     test_scope_status_scale();
     test_block_damage();
+    test_scope_readout_clock();
     test_fft_history_per_capture();
     printf("UI rendering: bars, headers, trigger, roll pixel equivalence and dirty coverage passed (HW4=%d)\n", HW_TARGET_HW40);
     return 0;

@@ -56,7 +56,7 @@ static volatile uint8_t g_dmm_beep_irq_armed;
 static volatile uint8_t g_dmm_beep_irq_full;
 static volatile uint8_t g_dmm_beep_edge_seen;
 static volatile uint32_t g_dmm_beep_edges;        // all falling edges of the DMM IC beep output
-static volatile uint32_t g_dmm_beep_last_cycles;  // DWT cycle count of the last edge (IRQ-safe)
+static volatile uint32_t g_dmm_beep_last_us;      // TMR2 time of the last edge (IRQ-safe)
 
 // Beep output of the DMM IC (active low; a square wave while the leads are shorted). Older boards use
 // PC7; on HW V0.4 PC0..PC7 are the FPGA bus and the signal is on PC9 (stock firmware 2.1.0 sets up
@@ -500,14 +500,12 @@ uint32_t board_dmm_beep_edges(void) {
     return g_dmm_beep_edges;
 }
 
-// Main loop only: converts the edge's cycle stamp to board_millis() time.
+// Main loop only. TMR2 keeps counting while the idle loop sleeps; the DWT cycle counter does not.
 uint32_t board_dmm_beep_last_ms(void) {
-    uint32_t per_ms = elapsed_clock.cycles_per_ms;
-    uint32_t now = board_millis();
-    if (!per_ms) {
-        return now;
-    }
-    return now - (uint32_t)(REG32(0xE0001004u) - g_dmm_beep_last_cycles) / per_ms;
+    uint32_t mask = irq_save();
+    uint32_t age_us = TMR_CNT(TMR2_BASE) - g_dmm_beep_last_us;
+    irq_restore(mask);
+    return board_millis() - age_us / 1000u;
 }
 
 uint8_t board_dmm_beep_edge_seen(void) {
@@ -537,7 +535,7 @@ void EXTI9_5_IRQHandler(void) {
         if (!gpio_read(GPIOC_BASE, 1u << DMM_BEEP_LINE)) {
             g_dmm_beep_edge_seen = 1;
             g_dmm_beep_edges++;
-            g_dmm_beep_last_cycles = REG32(0xE0001004u); // DWT.CYCCNT; board_millis() is not IRQ-safe
+            g_dmm_beep_last_us = TMR_CNT(TMR2_BASE); // board_millis() is not IRQ-safe
             if (g_dmm_beep_irq_armed) {
                 board_buzzer_start_from_irq();
             }

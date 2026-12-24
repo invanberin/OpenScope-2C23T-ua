@@ -1,8 +1,4 @@
 #define SCOPE_UI_SAFE_STUB 0
-#if HW_TARGET_HW40
-#define HW4_CH2_RAW_USB 1
-#define HW4_TAIL_USB 1
-#endif
 #include "../src/ui.c"
 void dlog(uint8_t type, uint32_t data) { (void)type; (void)data; } // fork: event log stub
 
@@ -32,10 +28,12 @@ static const uint8_t *capture_input;
 uint32_t board_wall_cycles(void) { return test_cycles; }
 
 void scope_hw_arm(void) { ++arm_count; }
-#if HW_TARGET_HW40
 static char tx_meta[280], tx_ch2[620];
 static unsigned tx_count;
-uint8_t usb_cdc_is_configured(void) { return 1; }
+static uint8_t cdc_connected = 1;
+static usb_cdc_stream_t cdc_stream_state = USB_CDC_STREAM_READY;
+uint8_t usb_cdc_is_configured(void) { return cdc_connected; }
+usb_cdc_stream_t usb_cdc_stream_state(void) { return cdc_stream_state; }
 void usb_cdc_send_bytes(const uint8_t *data, uint16_t len) {
     ++tx_count;
     if (tx_count == 1) {
@@ -49,6 +47,7 @@ void usb_cdc_send_bytes(const uint8_t *data, uint16_t len) {
     }
 }
 
+#if HW_TARGET_HW40
 static unsigned pause_count;
 #endif
 void lcd_flush_pending(void) {
@@ -72,6 +71,7 @@ void scope_hw_set_offsets(uint16_t dac0, uint16_t dac1) { (void)dac0; (void)dac1
 void settings_note(const settings_state_t *settings) { (void)settings; }
 void settings_flush(void) { ++flush_count; }
 uint8_t scope_hw_enabled(void) { return 1; }
+uint8_t scope_hw_ready(void) { return 1; }
 uint8_t scope_hw_read_capture(uint8_t *dst, uint16_t len, uint8_t timebase) {
     (void)timebase;
     assert(len == SCOPE_SAMPLE_BYTES);
@@ -84,24 +84,21 @@ uint8_t scope_hw_capture_point(uint8_t sample[2], uint8_t timebase) {
     (void)sample; (void)timebase;
     return 0;
 }
-uint8_t scope_hw_slow_snapshot(uint8_t *ch1, uint8_t *ch2, uint16_t max_points,
-                              uint8_t force, uint16_t *count, uint16_t *seq) {
-    (void)force;
+static scope_roll_point_t test_point = {{128,128},0};
+uint8_t scope_hw_slow_take(scope_roll_point_t *point) {
     if (!roll_snapshot_ready) return 0;
-    assert(max_points >= 2);
-    ch1[0] = ch1[1] = ch2[0] = ch2[1] = 128;
-    *count = 2;
-    *seq += 2;
+    --roll_snapshot_ready;
+    *point = test_point;
     return 1;
 }
 void scope_hw_slow_start(uint8_t timebase) { (void)timebase; ++timer_starts; }
 void scope_hw_slow_stop(void) {}
-void scope_hw_configure_channels(uint8_t timebase, uint8_t range0, uint8_t range1,
+void scope_hw_configure_channels(scope_sampling_t plan, uint8_t range0, uint8_t range1,
                                  uint8_t dc0, uint8_t dc1, uint16_t dac0, uint16_t dac1, uint8_t timer_roll) {
     configured_timer_roll = timer_roll;
     (void)dac0; (void)dac1;
     ++configure_count;
-    configured_timebase = timebase;
+    configured_timebase = plan.timebase;
     configured_range[0] = range0;
     configured_range[1] = range1;
     configured_coupling[0] = dc0;
@@ -142,6 +139,9 @@ void lcd_text(uint16_t x, uint16_t y, const char *text, uint16_t fg, uint16_t bg
 
 static void setup(void) {
     ui.mode = UI_MODE_SCOPE;
+    ui.running = 1;
+    scope_clear_hold_zoom();
+    scope_trigger_target_valid = 0;
     ui.scope_display = SCOPE_DISPLAY_YT;
     ui.scope_timebase = 11;
     ui.active_ch = 1;
@@ -158,6 +158,12 @@ static void setup(void) {
     scope_h_pos = 0;
     scope_measure_hist_ready = 0;
     scope_measure_hist_pos = 0;
+    scope_gate_known = 0;
+    scope_measure_visible = 1;
+    scope_measure_gate = MEAS_RECORD;
+    scope_slow_roll_reset();
+    scope_measure_mask[0] = scope_measure_mask[1] = scope_measure_bit(SCOPE_MEASURE_VPP);
+    scope_stream_active = 0;
     scope_slow_roll_count = 0;
     scope_roll_display_offset = 0;
     for (uint8_t ch = 0; ch < 2; ++ch) {
@@ -290,6 +296,7 @@ static void test_frequency(void) {
 
 static void test_mean(void) {
     setup();
+    ui.running = 1;
     fill_square(256, 64, 128, 192);
     scope_compute_stats();
     assert(scope_filtered_mean_mv(0) == 602);
@@ -317,15 +324,18 @@ static void test_mean(void) {
         }
     }
     setup();
-    for (uint8_t i = 0; i < SCOPE_MEASURE_WINDOW; ++i) {
-        scope_measure_history_store(128, 160, 0, 128, 128, 0, 0, 0,
-                                    (int32_t)i * 100, -(int32_t)i * 100);
-    }
-    assert(scope_filtered_mean_mv(0) == 450);
-    assert(scope_filtered_mean_mv(1) == -450);
+    fill_square(20, 10, 128, 128);
+    scope_compute_stats();
+    fill_square(20, 10, 129, 129);
+    scope_compute_stats();
+    assert(scope_filtered_mean_mv(0) < scope_mean_mv[0]);
+    assert(scope_filtered_mean_mv(1) == 0);
+    fill_square(20, 10, 160, 160);
+    scope_compute_stats();
+    assert(scope_filtered_mean_mv(0) == scope_mean_mv[0]);
     ui.scope_timebase = 17;
-    assert(scope_filtered_mean_mv(0) == 900);
-    assert(scope_filtered_mean_mv(1) == -900);
+    assert(scope_filtered_mean_mv(0) == scope_mean_mv[0]);
+    assert(scope_filtered_mean_mv(1) == 0);
     scope_measure_hist_ready = 0;
     scope_slow_roll_count = 100;
     for (uint16_t i = 0; i < 100; ++i) {
@@ -338,6 +348,61 @@ static void test_mean(void) {
     scope_ch_enabled[1] = 0;
     scope_slow_roll_update_stats();
     assert(scope_filtered_mean_mv(1) == 0);
+}
+
+static void test_optional_frequency(void) {
+    setup();
+    ui.scope_timebase = 15;
+    scope_measure_visible = 0;
+    scope_ch_enabled[1] = 0;
+    fill_square(256, 64, 96, 160);
+    scope_compute_stats();
+    assert(!scope_freq_window.known && scope_min_raw[1] == 128 && scope_max_raw[1] == 128 &&
+           scope_avg_raw[1] == 128 && !scope_levels[1].count && !scope_levels[1].mean_square);
+    float expected = scope_estimate_freq_hz_window(0, SCOPE_CAPTURE_GUARD, SCOPE_CAPTURE_VALID_END,
+                                                   scope_min_raw[0], scope_max_raw[0]);
+    assert(expected > 0 && scope_filtered_freq_hz(0) == expected && scope_freq_window.known == 1);
+    assert(!scope_filtered_freq_hz(1));
+    ui.running = 0;
+    scope_compute_stats();
+    char value[12];
+    scope_measure_value_for(value, 0, SCOPE_MEASURE_DUTY);
+    assert(scope_filtered_freq_hz(0) == expected);
+    ui.running = 1;
+    scope_measure_visible = 1;
+    scope_measure_mask[0] = scope_measure_bit(SCOPE_MEASURE_FREQ);
+    scope_compute_stats();
+    assert(scope_freq_window.known == 1 && scope_filtered_freq_hz(0) == expected);
+}
+
+static void test_stream_flow(void) {
+    setup();
+    cdc_connected = 0;
+    tx_count = 0;
+    scope_stream_telemetry(500);
+    assert(!tx_count && !scope_stream_active);
+    cdc_connected = 1;
+    cdc_stream_state = USB_CDC_STREAM_PROBE;
+    scope_compute_stats();
+    scope_stream_telemetry(80);
+    assert(tx_count == 1 && !scope_stream_active);
+    cdc_stream_state = USB_CDC_STREAM_BLOCKED;
+    tx_count = 0;
+    for (unsigned i = 0; i < 10; ++i) scope_stream_telemetry(80);
+    assert(!tx_count && !scope_stream_active);
+    cdc_stream_state = USB_CDC_STREAM_READY;
+    scope_stream_telemetry(1);
+    assert(tx_count == 3 && scope_stream_active && strlen(tx_ch2) == 610);
+    cdc_stream_state = USB_CDC_STREAM_BLOCKED;
+    tx_count = 0;
+    scope_stream_telemetry(100);
+    assert(!tx_count && scope_stream_active);
+    scope_stream_telemetry(200);
+    assert(!tx_count && !scope_stream_active);
+    cdc_connected = 0;
+    scope_stream_telemetry(0);
+    cdc_connected = 1;
+    cdc_stream_state = USB_CDC_STREAM_READY;
 }
 
 static void test_math(void) {
@@ -575,6 +640,80 @@ static void test_auto_selected_and_disabled(void) {
     assert(!configured_coupling[1]);
 }
 
+static void test_auto_single_channel_centering(void) {
+    for (uint8_t ch = 0; ch < 2; ++ch) {
+        setup();
+        ui.chrome_visible = 0;
+        uint8_t other = ch ^ 1u;
+        scope_ch_enabled[other] = 0;
+        scope_ch_pos[other] = 21;
+        scope_auto_setup_request(3);
+        assert(scope_channel_base_center_for(ch) + scope_ch_pos[ch] == scope_visible_grid_mid_y());
+
+        // A DC offset must not shift the zero marker away from the centre.
+        auto_fill_channel(ch, 80, 142, 160);
+        auto_fill_channel(other, 2, 128, 128);
+        auto_finish();
+        assert(scope_channel_base_center_for(ch) + scope_ch_pos[ch] == scope_visible_grid_mid_y());
+        assert(ui.scope_trigger_source == ch + 1u && ui.scope_trigger_level == 151u);
+        assert(!scope_ch_enabled[other] && scope_ch_pos[other] == 21);
+
+        scope_ch_pos[ch] = 0;
+        scope_auto_channel_request((uint8_t)(1u << ch));
+        auto_finish();
+        assert(scope_channel_base_center_for(ch) + scope_ch_pos[ch] == scope_visible_grid_mid_y());
+    }
+}
+
+static void test_auto_grid_fit(void) {
+    for (uint8_t ch = 0; ch < 2; ++ch) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            setup();
+            ui.chrome_visible = 0;
+            scope_ch_enabled[ch ^ 1u] = 0;
+            scope_auto_setup_request(3);
+            // 4.22 V is in the ADC range at 1 V/div but outside the centered graticule.
+            for (int i = 0; (scope_auto_time_active || scope_auto_channel_mask) && i < 40; ++i) {
+                int code = scope_vdiv_ch[ch] < 5 ? 127 : scope_vdiv_ch[ch] == 5 ? 112 : 56;
+                uint8_t level = (uint8_t)(128 + sign * code);
+                auto_fill_channel(ch, 2, level, level);
+                auto_frame();
+            }
+            assert(!scope_auto_time_active && !scope_auto_channel_mask);
+            assert(scope_vdiv_ch[ch] == 6 && scope_vdiv_ch[ch ^ 1u] == 5);
+            int16_t center = scope_channel_center(scope_channel_base_center_for(ch), ch);
+            assert(center == scope_visible_grid_mid_y());
+            int16_t y = scope_scaled_sample_y(ch, scope_min_raw[ch], center, PLOT_H, 0, 255);
+            assert(y > PLOT_Y && y < PLOT_Y + PLOT_H - 1);
+        }
+    }
+}
+
+static void test_trigger_voltage_ranges(void) {
+    for (uint8_t ch = 0; ch < 2; ++ch) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            setup();
+            ui.running = 1;
+            ui.scope_trigger_source = ch + 1;
+            ui.active_ch = 2u - ch;
+            ui.scope_trigger_level = (uint8_t)(128 + sign * 27);
+            scope_set_channel_vdiv(ch ^ 1u, 6);
+            assert(ui.scope_trigger_level == 128 + sign * 27);
+            scope_set_channel_vdiv(ch, 6);
+            assert(scope_trigger_tenths(ch) == sign * 10);
+            scope_set_channel_vdiv(ch, 0);
+            assert(ui.scope_trigger_level == (sign > 0 ? SCOPE_TRIGGER_RAW_MAX : SCOPE_TRIGGER_RAW_MIN));
+            scope_set_channel_vdiv(ch, 5);
+            assert(ui.scope_trigger_level == 128 + sign * 27);
+            scope_adjust_trigger_level(sign);
+            scope_set_channel_vdiv(ch, 4);
+            assert(scope_trigger_tenths(ch) == sign * 11);
+            scope_set_channel_vdiv(ch, 5);
+            assert(scope_trigger_tenths(ch) == sign * 11);
+        }
+    }
+}
+
 static void test_auto_weak_signal_and_source(void) {
     setup();
     scope_vdiv_ch[0] = 8;
@@ -646,9 +785,134 @@ static void test_free_trigger(void) {
     roll_snapshot_ready = 1;
     assert(test_poll_frame() && scope_frame_id == 3 && !scope_trigger_locked);
     scope_roll_trigger_pending = 1;
+    roll_snapshot_ready = 1;
     assert(test_poll_frame() && !scope_roll_trigger_pending && !scope_roll_display_offset && ui.running);
     ui.scope_trigger_mode = SCOPE_TRIGGER_NORMAL;
+    roll_snapshot_ready = 1;
     assert(!test_poll_frame() && scope_frame_id == 4);
+}
+
+static void test_scope_measure_gates(void) {
+    setup();
+    ui.running = 1;
+    scope_measure_mask[0] = scope_measure_bit(SCOPE_MEASURE_DUTY) | scope_measure_bit(SCOPE_MEASURE_RISE);
+    fill_square(40, 10, 100, 160);
+    scope_compute_stats();
+    const scope_edges_t *e = &scope_record_edges[0];
+    assert(e->period == 40 && e->high == 10 && e->low == 30 && e->duty == 25);
+    assert(!e->rise && !e->fall);
+    char value[12];
+    scope_measure_value_for(value, 0, SCOPE_MEASURE_DUTY);
+    assert(!strcmp(value, "25.0%"));
+    scope_measure_value_for(value, 0, SCOPE_MEASURE_RISE);
+    assert(!strcmp(value, "--"));
+    float slopes[] = {0, 5, 10, 50, 90, 95, 100, 95, 90, 50, 10, 5, 0};
+    scope_levels_t levels = {.min=0,.max=100,.count=13};
+    scope_edges_t edge = scope_edges((scope_signal_t){.roll=slopes, .count=13}, &levels, 1);
+    assert(edge.rise == 2 && edge.fall == 2);
+    float pulse[] = {100, 0, 0, 0, 100, 0};
+    levels.count = 6;
+    edge = scope_edges((scope_signal_t){.roll=pulse, .count=6}, &levels, 0);
+    assert(edge.period == 4 && edge.duty == 25 && edge.high == 1 && edge.low == 3);
+    pulse[2] = SCOPE_NO_SAMPLE;
+    edge = scope_edges((scope_signal_t){.roll=pulse, .count=6}, &levels, 0);
+    assert(!edge.period && !edge.duty && edge.high == 1 && !edge.low);
+    ui.scope_measure_menu_sel = SCOPE_MEASURE_MENU_VISIBLE;
+    scope_adjust_measure_menu_item(1);
+    assert(scope_measure_gate == MEAS_SCREEN);
+    scope_adjust_measure_menu_item(1);
+    assert(scope_measure_gate == MEAS_CURSORS && ui.scope_cursor_mode == SCOPE_CURSOR_TIME);
+    scope_adjust_measure_menu_item(1);
+    assert(!scope_measure_visible);
+    scope_adjust_measure_menu_item(1);
+    assert(scope_measure_visible && scope_measure_gate == MEAS_RECORD);
+    // A record with 50% at 0 and 50% one ADC code above zero.
+    fill_square(2, 1, 128, 129);
+    ui.scope_trigger_mode = SCOPE_TRIGGER_SINGLE;
+    scope_compute_stats();
+    scope_measure_value_for(value, 0, SCOPE_MEASURE_VRMS);
+    assert(!strcmp(value, "0.027V"));
+    scope_measure_value_for(value, 0, SCOPE_MEASURE_AC_RMS);
+    assert(!strcmp(value, "0.019V"));
+    ui.scope_trigger_mode = SCOPE_TRIGGER_NORMAL;
+    fill_square(1, 1, 158, 158);
+    scope_compute_stats();
+    assert(scope_filtered_mean_mv(0) == 1131);
+    ui.running = 0;
+    scope_plot_window_t w = scope_plot_window();
+    memset(scope_samples, 128, sizeof scope_samples);
+    scope_samples[2 * (w.start + 2)] = 148;
+    scope_samples[2 * (w.start + w.count/2)] = 138;
+    scope_samples[2 * (w.start + w.count/2) + 1] = 118;
+    scope_measure_gate = MEAS_SCREEN;
+    assert(scope_readout_vpp(0) == 754);
+    scope_measure_gate = MEAS_CURSORS;
+    scope_cursor_x[0] = 190; scope_cursor_x[1] = 65;
+    assert(scope_readout_vpp(0) == 377 && scope_readout_vpp(1) == 377);
+    scope_cursor_x[1] = 190;
+    scope_measure_value_for(value, 0, SCOPE_MEASURE_VPP);
+    assert(!strcmp(value, "--"));
+    scope_cursor_x[0] = 80; scope_cursor_x[1] = 176;
+}
+
+static void test_roll_history(void) {
+    setup();
+    ui.running = 1;
+    ui.scope_trigger_mode = SCOPE_TRIGGER_FREE;
+    ui.scope_timebase = SCOPE_SLOW_ROLL_TIMEBASE_START;
+    scope_slow_roll_reset();
+    test_point = (scope_roll_point_t){{148,108},0x66};
+    roll_snapshot_ready = 3;
+    assert(test_poll_frame());
+    int32_t mean = scope_filtered_mean_mv(0);
+    scope_measure_gate = MEAS_SCREEN;
+    assert(scope_gate_results(0, 0)->levels.mean == 20.0f);
+    unsigned starts = timer_starts;
+    scope_cycle_active_channel_vdiv(-1);
+    assert(!arm_count && timer_starts == starts && roll_front.count == 3);
+    assert(scope_gate_results(0, 0)->levels.mean == 40.0f);
+    scope_measure_gate = MEAS_RECORD;
+    assert(roll_mv(0,0) == mean && scope_slow_roll_raw_at(0,0) == 168);
+    test_point = (scope_roll_point_t){{168,108},0x65};
+    roll_snapshot_ready = 3;
+    assert(test_poll_frame() && roll_front.count == 6 && scope_readout_vpp(0) == 0);
+    test_point.ranges = SCOPE_ROLL_GAP;
+    roll_snapshot_ready = 1;
+    assert(test_poll_frame() && roll_gap(6) && roll_front.count == 7);
+    assert(scope_filtered_mean_mv(0) == mean && scope_levels[0].count == 6);
+    uint16_t frame = scope_frame_id;
+    ui.scope_trigger_mode = SCOPE_TRIGGER_NORMAL;
+    test_point = (scope_roll_point_t){{80,108},0x65};
+    roll_snapshot_ready = 3;
+    assert(!test_poll_frame());
+    test_point = (scope_roll_point_t){{168,108},0x66};
+    roll_snapshot_ready = 2;
+    assert(!test_poll_frame() && !scope_roll_trigger_pending);
+    test_point.raw[0] = 80;
+    roll_snapshot_ready = 2;
+    assert(!test_poll_frame());
+    test_point.raw[0] = 160;
+    roll_snapshot_ready = 1;
+    assert(!test_poll_frame() && scope_roll_trigger_pending && scope_roll_post_left == 149);
+    assert(scope_frame_id == frame && roll_front.count == 7 && roll_gap(6));
+    roll_snapshot_ready = 151;
+    assert(test_poll_frame() && scope_frame_id == frame + 1 && roll_snapshot_ready == 2);
+    assert(scope_roll_display_offset + 7 == 150);
+    cdc_connected = 1;
+    cdc_stream_state = USB_CDC_STREAM_READY;
+    scope_stream_telemetry(100);
+    assert(!strncmp(tx_ch2, "$WAVE,2,808080", 14));
+    assert(!strncmp(tx_ch2 + 8 + 2 * scope_roll_display_offset, "6C6C6C", 6));
+    assert(!test_poll_frame());
+    ui.scope_trigger_mode = SCOPE_TRIGGER_SINGLE;
+    test_point.raw[0] = 80;
+    roll_snapshot_ready = 220;
+    assert(!test_poll_frame());
+    test_point.raw[0] = 160;
+    roll_snapshot_ready = 150;
+    assert(test_poll_frame() && !ui.running && !scope_roll_display_offset);
+    assert(scope_slow_roll_raw_at(0,149) < 128 && scope_slow_roll_raw_at(0,150) > 128);
+    test_point = (scope_roll_point_t){{128,128},0};
 }
 
 static void test_auto_sweep_keeps_real_frame(void) {
@@ -662,13 +926,17 @@ static void test_auto_sweep_keeps_real_frame(void) {
     assert(test_poll_frame() && scope_trigger_locked);
     uint16_t id = scope_frame_id;
     uint16_t offset = scope_trigger_offset;
+    int32_t crossing = scope_crossing_q12;
+    assert(crossing == 300 * SCOPE_PHASE_ONE - 1802);
     memset(raw, 128, sizeof(raw));
     test_cycles = SCOPE_AUTO_SWEEP_CYCLES - 1u;
     assert(!test_poll_frame() && arm_count == 2);
     assert(scope_frame_id == id && scope_trigger_locked && scope_trigger_offset == offset);
+    assert(scope_crossing_q12 == crossing);
     assert(scope_samples[598] == 100 && scope_samples[600] == 150);
     ++test_cycles;
     assert(test_poll_frame() && !scope_trigger_locked && scope_frame_id == id + 1u);
+    assert(scope_crossing_q12 == -1);
     assert(scope_samples[600] == 128);
     memset(raw, 132, sizeof(raw)); // Free-run shows changing DC, not a synthetic zero.
     assert(test_poll_frame() && !scope_trigger_locked && scope_samples[600] == 132);
@@ -678,12 +946,12 @@ static void test_auto_sweep_keeps_real_frame(void) {
 }
 
 #if HW_TARGET_HW40
-static const char *stream_raw(void) {
+static void stream_scope_frame(void) {
     tx_count = 0;
     tx_ch2[0] = tx_meta[0] = 0;
     scope_stream_telemetry(66);
-    const char *p = strstr(tx_meta, "\r\n$CH2RAW,");
-    return p ? p + 2 : NULL;
+    assert(tx_count && strlen(tx_meta) >= 2);
+    assert(strstr(tx_meta, "\r\n") == tx_meta + strlen(tx_meta) - 2);
 }
 
 static void test_hw4_period_at_capture_edge(void) {
@@ -704,7 +972,7 @@ static void test_hw4_period_at_capture_edge(void) {
     }
 }
 
-static void test_ch2_raw_stream(void) {
+static void test_hw4_capture_boundaries(void) {
     static uint8_t raw[SCOPE_SAMPLE_BYTES];
     for (uint8_t tb = 10; tb <= 12; ++tb) {
         setup();
@@ -717,44 +985,43 @@ static void test_ch2_raw_stream(void) {
             raw[2*i] = i < 900 ? 100 : 150;
             raw[2*i+1] = i < 2 ? 0 : i >= 2046 ? 255 : 128;
         }
+        // The first and last two samples are outside the measurement window.
         raw[2*2+1] = raw[2*3+1] = 110;
         raw[2*2045+1] = 145;
         for (unsigned i = 2032; i < 2048; ++i) raw[2*i] = (uint8_t)(0xa0 + i - 2032);
-        raw[2*2047+1] = raw[2*2047]; // Keep the observed CH1 value at the end of CH2 in $TAIL.
-        assert(test_poll_frame());
-        const char *line = stream_raw();
-        unsigned id, low, ilow, high, ihigh, first, last, mv;
-        assert(line && sscanf(line, "$CH2RAW,%u,%u,%u,%u,%u,%u,%u,%u",
-                              &id,&low,&ilow,&high,&ihigh,&first,&last,&mv) == 8);
-        assert(strstr(line, "\r\n$TAIL,65535,2032,A0A1A2A3A4A5A6A7A8A9AAABACADAEAF,"
-                            "8080808080808080808080808091FFAF\r\n"));
-        assert(id == UINT16_MAX && low == 110 && ilow == 2 && high == 145 && ihigh == 2045);
-        assert(first > ilow && last < ihigh && first < 900 && last >= 900);
-        assert(mv == scope_raw_span_mv(1, 35) && tx_count == 3 && strlen(tx_ch2) == 610);
+        raw[2*2047+1] = raw[2*2047];
+        assert(test_poll_frame() && scope_frame_id == UINT16_MAX);
+        assert(!memcmp(scope_samples, raw, sizeof(raw)));
+        assert(scope_min_raw[1] == 110 && scope_max_raw[1] == 145);
+        assert(scope_readout_vpp(1) == scope_raw_span_mv(1, 35));
+        unsigned first = scope_capture_window_start(), end = first + scope_visible_sample_count();
+        assert(first > 2 && end <= 2045 && first < 900 && end > 900);
+        stream_scope_frame();
+        assert(tx_count == 3 && strlen(tx_ch2) == 610);
         for (unsigned i = 0; i < 300; ++i) assert(!memcmp(tx_ch2 + 8 + i*2, "80", 2));
 
-        char held[192];
-        strcpy(held, line);
+        // A rejected frame must not replace the last triggered record.
         raw[2*2+1] = raw[2*3+1] = raw[2*2045+1] = 128;
         for (unsigned i = 0; i < 900; ++i) raw[2*i] = 150;
-        assert(!test_poll_frame() && !strcmp(held, stream_raw())); // Rejected buffer is not published.
+        assert(!test_poll_frame() && scope_frame_id == UINT16_MAX);
+        assert(scope_samples[2*2+1] == 110 && scope_samples[2*2045+1] == 145);
+        assert(scope_readout_vpp(1) == scope_raw_span_mv(1, 35));
         for (unsigned i = 0; i < 900; ++i) raw[2*i] = 100;
-        assert(test_poll_frame());
-        line = stream_raw();
-        assert(line && sscanf(line, "$CH2RAW,%u,%u,%u,%u,%u,%u,%u,%u",
-                              &id,&low,&ilow,&high,&ihigh,&first,&last,&mv) == 8);
-        assert(!id && low == 128 && high == 128 && ilow == 2 && ihigh == 2 && !mv);
-        assert(strstr(line, "\r\n$TAIL,0,2032,A0A1A2A3A4A5A6A7A8A9AAABACADAEAF,"
-                            "8080808080808080808080808080FFAF\r\n"));
-        assert(scope_filtered_max_raw(1) > scope_filtered_min_raw(1));
+        assert(test_poll_frame() && !scope_frame_id);
+        assert(!memcmp(scope_samples, raw, sizeof(raw)));
+        assert(scope_min_raw[1] == 128 && scope_max_raw[1] == 128);
+        assert(scope_readout_vpp(1) == 0);
+        char value[12];
+        scope_measure_value_for(value, 1, SCOPE_MEASURE_VPP);
+        assert(!strcmp(value, "0.000V"));
+
         scope_ch_enabled[1] = 0;
-        assert(!stream_raw() && !tx_ch2[0]);
+        stream_scope_frame();
+        assert(!tx_ch2[0]);
         scope_ch_enabled[1] = 1;
-        ui.scope_timebase = 13;
-        assert(!stream_raw());
-        ui.scope_timebase = tb;
         scope_frame_valid = 0;
-        assert(!stream_raw() && tx_count == 1);
+        stream_scope_frame();
+        assert(tx_count == 1);
     }
     capture_input = NULL;
 }
@@ -767,8 +1034,7 @@ static void test_hw4_post_arm_pause(void) {
         uint8_t ms = !strcmp(scope_timebases[tb], "100us") ? 5 :
                      !strcmp(scope_timebases[tb], "200us") ? 10 :
                      !strcmp(scope_timebases[tb], "500us") ? 25 : 0;
-        unsigned quiet = HW4_LCD_QUIET_MIN_US == 100 ? ms != 0 :
-                         HW4_LCD_QUIET_MIN_US == 500 && ms == 25;
+        unsigned quiet = !strcmp(scope_timebases[tb], "500us");
         if (scope_slow_roll_active()) {
             test_poll_frame();
             assert(!ms && !pause_count);
@@ -792,9 +1058,12 @@ static void test_hw4_post_arm_pause(void) {
         assert(!test_poll_frame());
         ui.scope_trigger_mode = SCOPE_TRIGGER_SINGLE;
         ui.running = 1;
+        unsigned before = arm_count;
         assert(!test_poll_frame() && ui.running);
+        assert(arm_count == before + 1);
         fill_square(50, 25, 100, 150);
         assert(test_poll_frame() && scope_trigger_locked && !ui.running);
+        assert(arm_count == before + 1);
     }
 }
 #else
@@ -828,7 +1097,7 @@ static void test_capture_ownership(void) {
     ui.scope_trigger_mode = SCOPE_TRIGGER_SINGLE;
     auto_fill_channel(0, 50, 100, 150);
     assert(scope_poll_frame(&later) && !ui.running);
-    assert(later == !HW_TARGET_HW40 && arm_count == (HW_TARGET_HW40 ? 2u : 1u));
+    assert(!later && arm_count == 1);
 }
 
 static void test_auto_channel_trigger_modes(void) {
@@ -936,6 +1205,23 @@ static void test_stock_voltage_scale(void) {
         scope_adjust_trigger_level(1);
         assert(scope_trigger_tenths(ch) == 1 && ui.scope_trigger_level == 128 +
             (unsigned)(100.0 * 255 * gain[ch][1] * 20 / 1e6 + 0.5));
+        ui.running = 1;
+        for (unsigned probe = 0; probe <= 1; ++probe) {
+            scope_probe_x10[ch] = probe;
+            scope_trigger_target_valid = 0;
+            ui.scope_trigger_level = 128;
+            scope_vdiv_ch[ch] = 3;
+            scope_adjust_trigger_level(1);
+            uint8_t initial = ui.scope_trigger_level;
+            scope_set_channel_vdiv(ch, 4); // crosses the HW4 low/high gain boundary
+            int target = probe ? 10 : 100;
+            int nearest = (int)(target * 255 * gain[ch][1] * scope_vdiv_range_code[4] / 1e6 + 0.5);
+            assert(ui.scope_trigger_level == 128 + nearest);
+            scope_set_channel_vdiv(ch, 3);
+            assert(ui.scope_trigger_level == initial);
+        }
+        scope_probe_x10[ch] = 0;
+        scope_vdiv_ch[ch] = 5;
     }
     memset(ui_settings.scope_gain_bits, 0, sizeof(gain));
     scope_load_gain_scale();
@@ -1094,6 +1380,10 @@ static void test_roll_transitions(void) {
 }
 
 int main(void) {
+    test_scope_measure_gates();
+    test_roll_history();
+    test_optional_frequency();
+    test_stream_flow();
     test_roll_transitions();
     scope_trace_line(0, -20, 100, -10, 0, 50, 0xabcd);
     scope_trace_line(0, 51, 100, 60, 0, 50, 0xabcd);
@@ -1114,7 +1404,7 @@ int main(void) {
 #if HW_TARGET_HW40
     test_hw4_post_arm_pause();
     test_hw4_period_at_capture_edge();
-    test_ch2_raw_stream();
+    test_hw4_capture_boundaries();
 #else
     test_legacy_panel_gap();
 #endif
@@ -1127,6 +1417,9 @@ int main(void) {
     test_auto_range_boundary_and_budget();
     test_auto_channel_progress();
     test_auto_selected_and_disabled();
+    test_auto_single_channel_centering();
+    test_auto_grid_fit();
+    test_trigger_voltage_ranges();
     test_auto_weak_signal_and_source();
     test_auto_clipped();
     test_auto_channel_trigger_modes();

@@ -7,6 +7,9 @@
 void ui_init(void);
 void ui_handle_keys(uint32_t events);
 void ui_tick(uint32_t elapsed_ms);
+#if LEGACY_RING_TRIGGER && SCOPE_HW_CAPTURE
+uint8_t ui_scope_idle(void);
+#endif
 void ui_scope_frequency_text(char out[12], uint8_t idx);
 void ui_set_load_sample(uint32_t active_ticks, uint32_t idle_ticks);
 void ui_dmm_measurement_updated(uint8_t changed);
@@ -57,7 +60,7 @@ typedef struct {
     uint32_t sample_period_ns;
     uint16_t frame_id;
     uint16_t count;           // samples per channel
-    uint8_t min_raw[2];       // the instrument's own (whole-buffer, averaged) min/max used for VPP
+    uint8_t min_raw[2];       // the instrument's own whole-record min/max used for VPP
     uint8_t max_raw[2];
     uint8_t samples[2][UI_REMOTE_SCOPE_MAX_POINTS]; // raw 0..255, 128 = centre
 } ui_remote_scope_t;
@@ -93,7 +96,7 @@ const uint8_t *ui_remote_scope_raw(uint16_t *count, uint16_t *view_start, uint16
 // One tenth of a division, ns (ns per division does not fit 32 bits at 5 and 10 s/div).
 uint32_t ui_remote_timebase_unit_ns(void);
 
-// Вимірювання приладу (ті самі, що на екрані): напруги в мВ, частота в Гц. ok = 0, якщо немає.
+// Вимірювання приладу за весь запис (як на екрані з вікном MEAS = Record): мВ, Гц. ok = 0, якщо немає.
 enum {
     UI_REMOTE_MEAS_VPP,
     UI_REMOTE_MEAS_VMAX,

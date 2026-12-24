@@ -169,3 +169,19 @@ UPDATE ERROR	ПОМИЛКА ОНОВЛЕННЯ
 LOGO BACKUP FAILED	ЛОГО НЕ ЗБЕРЕЖЕНО
  KB received	 КБ отримано
 BATTERY TOO LOW	БАТАРЕЯ РОЗРЯДЖЕНА
+# --- осцилограф: вимірювання (з v2026.12.10); High / Low тут - тривалість імпульсу, а не яскравість
+Period	Період
+Duty	Заповн.
+Pulse high	Високий
+Pulse low	Низький
+Rise	Фронт
+Fall	Спад
+Record	Запис
+Screen	Екран
+FULL	ПОВНО
+Current	Струм
+Acquisition	Збір даних
+Sample	Вибірка
+Peak Detect	Піковий
+Peak (idle)	Пік (неактивно)
+Scope: PEAK	Осцилограф: ПІК

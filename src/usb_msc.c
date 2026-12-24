@@ -71,6 +71,8 @@ enum {
 
     MSC_CSW_OK = 0,
     MSC_CSW_FAIL = 1,
+    MSC_MEDIA_CHANGED = 1,
+    MSC_MEDIA_REFRESH = 3, // Two medium-absent responses, then one medium-changed response.
     MSC_UPDATE_IDLE_APPLY_MS = 1000,
     USB_LINK_QUIET_CYCLES = 28800000u,
 };
@@ -88,6 +90,7 @@ enum MscState {
     MSC_SEND_SMALL_DATA,
     MSC_SEND_READ_DATA,
     MSC_SEND_CSW,
+    MSC_WAIT_IN_CLEAR,
     MSC_DISCARD_OUT_DATA,
 };
 
@@ -166,9 +169,6 @@ static volatile uint8_t usb_configured;
 static volatile uint8_t usb_suspended;
 static uint16_t usb_last_frame;
 static uint32_t usb_last_frame_ticks;
-#if SCOPE_RATE_PROBE
-static volatile uint32_t diag_susp, diag_quiet, diag_rst, diag_charge;
-#endif
 static uint8_t usb_ready;
 
 static volatile enum MscState msc_state;
@@ -1306,7 +1306,10 @@ static screenshot_save_t raw_fat_save_latest_screenshot(void) {
         !raw_fat_write_screenshot_entry(&fat, dir_byte_addr, file_index)) {
         return SCREENSHOT_SAVE_ERROR;
     }
-    msc_unit_attention = 1;
+    // Briefly report "medium not present" (0x02/0x3A) then "medium changed"
+    // (0x06/0x28) so Windows fastfat.sys flushes its cached root directory
+    // and shows the new screenshot without unplugging USB or dropping CDC.
+    if (usb_configured) msc_unit_attention = MSC_MEDIA_REFRESH;
     return SCREENSHOT_SAVE_OK;
 }
 
@@ -1336,7 +1339,7 @@ void usb_msc_storage_end(void) {
 screenshot_save_t usb_msc_save_screenshot(void) {
     screenshot_save_t result;
 
-    if (!usb_msc_storage_begin()) {
+    if (raw_update_scan_pending || msc_update_candidate || !usb_msc_storage_begin()) {
         return SCREENSHOT_SAVE_BUSY;
     }
     result = raw_fat_save_latest_screenshot();
@@ -1694,7 +1697,7 @@ static uint8_t raw_fat_backup_stock_logo(const void *storage) {
                 (void)raw_fat_write_cluster_range(fat, 0, n, 1);
             return 0;
         }
-        msc_unit_attention = 1;
+        msc_unit_attention = MSC_MEDIA_CHANGED;
     }
     logo_update_write_protect = 1;
     return 1;
@@ -1792,7 +1795,6 @@ boot_export_result_t usb_msc_export_bootloader(const char *version,
         result = BOOT_EXPORT_STORAGE_ERROR;
         goto done;
     }
-    msc_unit_attention = 1;
     if (progress) {
         progress(100);
     }
@@ -2099,14 +2101,43 @@ static void msc_mode_sense10(uint32_t host_len) {
                        host_len > 8u ? host_len - 8u : 0u);
 }
 
-static uint8_t msc_report_unit_attention(uint8_t op, uint32_t data_len) {
+static void msc_start_out(uint32_t lba, uint32_t data_len, uint8_t status) {
+    msc_discard_remaining = data_len;
+    msc_discard_status = status;
+    msc_residue = status == MSC_CSW_FAIL ? data_len : 0;
+    msc_write_lba = lba;
+    msc_write_pos = 0;
+    raw_write_loaded = 0;
+    raw_write_dirty = 0;
+    raw_write_failed = 0;
+    msc_write_changed = 0;
+    msc_state = MSC_DISCARD_OUT_DATA;
+}
+
+static uint8_t msc_report_unit_attention(uint8_t op, uint32_t data_len, uint8_t data_in) {
     if (!msc_unit_attention || op == 0x03u || op == 0x12u) {
         return 0;
     }
 
-    msc_unit_attention = 0;
-    msc_set_sense(0x06, 0x28);
-    msc_start_small_in(0, MSC_CSW_FAIL, data_len);
+    if (msc_unit_attention > MSC_MEDIA_CHANGED) {
+        --msc_unit_attention;
+        msc_set_sense(0x02, 0x3A); // NOT READY - MEDIUM NOT PRESENT
+    } else {
+        msc_unit_attention = 0;
+        msc_set_sense(0x06, 0x28); // UNIT ATTENTION - MEDIUM MAY HAVE CHANGED
+    }
+    // Finish the BOT data phase before sending a failed status wrapper.
+    // For IN, the host clears HALT before asking for the status; for OUT,
+    // accept and discard the full transfer without touching the disk.
+    if (!data_len) {
+        msc_start_small_in(0, MSC_CSW_FAIL, 0);
+    } else if (data_in) {
+        msc_residue = data_len;
+        msc_state = MSC_WAIT_IN_CLEAR;
+        ep_set_tx_stat(1, USB_STAT_STALL);
+    } else {
+        msc_start_out(0, data_len, MSC_CSW_FAIL);
+    }
     return 1;
 }
 
@@ -2121,7 +2152,7 @@ static void msc_handle_cbw(const uint8_t *cbw, uint16_t len) {
     msc_tag = le32(&cbw[4]);
     data_len = le32(&cbw[8]);
     op = cbw[15];
-    if (msc_report_unit_attention(op, data_len)) {
+    if (msc_report_unit_attention(op, data_len, cbw[12] & 0x80u)) {
         return;
     }
     switch (op) {
@@ -2173,15 +2204,7 @@ static void msc_handle_cbw(const uint8_t *cbw, uint16_t len) {
             msc_set_sense(0x07, 0x27); // DATA PROTECT until install or failure.
         }
         if (data_len) {
-            msc_discard_remaining = data_len;
-            msc_discard_status = ok ? MSC_CSW_OK : MSC_CSW_FAIL;
-            msc_write_lba = lba;
-            msc_write_pos = 0;
-            raw_write_loaded = 0;
-            raw_write_dirty = 0;
-            raw_write_failed = 0;
-            msc_write_changed = 0;
-            msc_state = MSC_DISCARD_OUT_DATA;
+            msc_start_out(lba, data_len, ok ? MSC_CSW_OK : MSC_CSW_FAIL);
         } else {
             msc_start_small_in(0, ok ? MSC_CSW_OK : MSC_CSW_FAIL, 0);
         }
@@ -2215,7 +2238,7 @@ static void msc_finish_write(void) {
         raw_update_scan_pending = 1;
         msc_update_quiet_since_ms = board_millis();
     }
-    msc_prepare_csw(msc_discard_status, 0);
+    msc_prepare_csw(msc_discard_status, msc_residue);
     msc_send_next_in();
 }
 
@@ -2304,6 +2327,7 @@ static uint8_t cdc_tx_buf[CDC_TX_BUF_SIZE];
 static volatile uint16_t cdc_tx_head;
 static volatile uint16_t cdc_tx_tail;
 static volatile uint8_t cdc_tx_busy;
+static volatile uint8_t cdc_tx_seen;
 // Received bytes for the line protocol (remote.c). Upstream commands (MODE:, KEY:, GEN:, ...) are
 // split into lines there too and handed back through usb_cdc_upstream_command().
 enum { CDC_RX_RING_SIZE = 512 };
@@ -2331,13 +2355,6 @@ static void cdc_restore_usb_irq(uint32_t enabled) {
 }
 
 static void usb_link_poll(void) {
-#if SCOPE_RATE_PROBE
-    static uint8_t prev_charge;
-    if (prev_charge != battery_is_charging()) {
-        prev_charge = battery_is_charging();
-        ++diag_charge;
-    }
-#endif
     uint32_t enabled = cdc_pause_usb_irq();
     uint16_t frame = USB_FNR & 0x07FFu;
     uint32_t now = board_wall_cycles();
@@ -2346,9 +2363,6 @@ static void usb_link_poll(void) {
         usb_last_frame_ticks = now;
         usb_suspended = 0;
     } else if ((uint32_t)(now - usb_last_frame_ticks) >= USB_LINK_QUIET_CYCLES) {
-#if SCOPE_RATE_PROBE
-        if (!usb_suspended) ++diag_quiet;
-#endif
         // No VBUS input is available: an advancing SOF frame is our host link.
         // Preserve SET_CONFIGURATION so host suspend/resume does not lose it.
         usb_suspended = 1;
@@ -2579,35 +2593,6 @@ static void handle_cdc_rx_command(const char *cmd) {
                 break;
             }
         }
-#if SCOPE_RATE_PROBE
-#if LEGACY_RING_TRIGGER
-    } else if ((arg=cdc_match_prefix(cmd,"BENCH:RING?")) != 0 && cdc_command_end(arg)) {
-        extern void ui_scope_bench_ring(void);
-        ui_scope_bench_ring();
-    } else if ((arg = cdc_match_prefix(cmd, "BENCH:ORIGIN:")) != 0 &&
-               (*arg == '0' || *arg == '1') && cdc_command_end(arg+1)) {
-        extern void ui_scope_bench_origin(uint8_t ring);
-        ui_scope_bench_origin(*arg == '1');
-#endif
-    } else if ((arg = cdc_match_prefix(cmd, "BENCH:TRIG?")) != 0 && cdc_command_end(arg)) {
-        extern void ui_scope_bench_trigger(void);
-        ui_scope_bench_trigger();
-    } else if ((arg = cdc_match_prefix(cmd, "BENCH:LINK?")) != 0 && cdc_command_end(arg)) {
-        uint32_t vals[] = {TMR_CNT(TMR2_BASE), TMR_PR(TMR2_BASE), diag_susp, diag_quiet, diag_rst, diag_charge};
-        char line[96];
-        uint16_t n = 0;
-        for (const char *p = "$LINK"; *p; ++p) line[n++] = *p;
-        for (unsigned i = 0; i < sizeof(vals)/sizeof(vals[0]); ++i) {
-            line[n++] = ',';
-            n = cdc_append_u32(line, n, vals[i]);
-        }
-        line[n++] = '\r'; line[n++] = '\n';
-        usb_cdc_send_bytes((const uint8_t *)line, n);
-    } else if ((arg = cdc_match_prefix(cmd, "BENCH:RAW")) != 0 &&
-               (*arg == '1' || *arg == '2') && cdc_command_end(arg+1)) {
-        extern void ui_scope_bench_raw(uint8_t ch);
-        ui_scope_bench_raw((uint8_t)(*arg-'1'));
-#endif
     } else if ((arg = cdc_match_prefix(cmd, "SCOPE:FREQ?")) != 0 && cdc_command_end(arg)) {
         char line[34];
         uint16_t n = 0;
@@ -2705,8 +2690,23 @@ static void cdc_pump_tx(void) {
 }
 
 static void cdc_tx_complete(void) {
+    cdc_tx_seen = 1;
     cdc_tx_busy = 0;
     cdc_pump_tx();
+}
+
+usb_cdc_stream_t usb_cdc_stream_state(void) {
+    // Leave command replies alone, and do not build another frame behind a
+    // host that has not consumed the previous one. DTR is not required.
+    if (!usb_cdc_is_configured() || cdc_tx_busy || cdc_tx_head != cdc_tx_tail) {
+        return USB_CDC_STREAM_BLOCKED;
+    }
+    return cdc_tx_seen ? USB_CDC_STREAM_READY : USB_CDC_STREAM_PROBE;
+}
+
+static void cdc_reset_tx(void) {
+    cdc_tx_head = cdc_tx_tail = 0;
+    cdc_tx_busy = cdc_tx_seen = 0;
 }
 
 void usb_cdc_send_bytes(const uint8_t *data, uint16_t len) {
@@ -2915,7 +2915,7 @@ static void usb_handle_setup(const uint8_t *setup) {
         pma_set_rx(3, USB_EP3_RX, USB_EP3_SIZE);
         ep_set_tx_stat(3, USB_STAT_NAK);
         ep_set_rx_stat(3, USB_STAT_VALID);
-        cdc_tx_busy = 0;
+        cdc_reset_tx();
         cdc_rx_head = cdc_rx_tail = 0;
         cdc_rx_stalled = 0;
         ep0_send_zlp();
@@ -2932,6 +2932,10 @@ static void usb_handle_setup(const uint8_t *setup) {
     case 0x01:
         if (bm == 0x02 && !value && !len && (index == 0x81u || index == 0x01u) && usb_configured) {
             msc_clear_bulk_halt(index);
+            if (index == 0x81u && msc_state == MSC_WAIT_IN_CLEAR) {
+                msc_prepare_csw(MSC_CSW_FAIL, msc_residue);
+                msc_send_next_in();
+            }
         }
         ep0_send_zlp();
         break;
@@ -3010,11 +3014,10 @@ static void usb_reset_core(void) {
     usb_configured = 0;
     usb_suspended = 1;
     msc_abort_transfer();
+    msc_unit_attention = 0;
     msc_set_sense(0, 0);
 
-    cdc_tx_head = 0;
-    cdc_tx_tail = 0;
-    cdc_tx_busy = 0;
+    cdc_reset_tx();
     cdc_rx_head = cdc_rx_tail = 0;
     cdc_rx_stalled = 0;
 }
@@ -3177,9 +3180,6 @@ void USB_LP_CAN1_RX0_IRQHandler(void) {
     uint8_t budget = 8;
     while (budget-- && ((istr = USB_ISTR) & (USB_ISTR_CTR | USB_ISTR_RESET | USB_ISTR_SUSP | USB_ISTR_WKUP))) {
         if (istr & USB_ISTR_RESET) {
-#if SCOPE_RATE_PROBE
-            ++diag_rst;
-#endif
             USB_ISTR = (uint16_t)~USB_ISTR_RESET;
             ++cdc_diag[0];
             cdc_host_dtr = 0;
@@ -3188,9 +3188,6 @@ void USB_LP_CAN1_RX0_IRQHandler(void) {
             continue;
         }
         if (istr & USB_ISTR_SUSP) {
-#if SCOPE_RATE_PROBE
-            ++diag_susp;
-#endif
             USB_ISTR = (uint16_t)~USB_ISTR_SUSP;
             ++cdc_diag[3];
             usb_suspended = 1;
