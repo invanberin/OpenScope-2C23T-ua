@@ -305,8 +305,10 @@ clean-dist:
 print-version:
 	@printf '%s\n' '$(VERSION)'
 
+# Fork: HW4.0 only. With the fork's additions the older-board image no longer
+# fits its 224K slot, so release-lt-hw4 is kept but not part of a release.
 release: clean-dist
-	$(MAKE) release-lt-hw4 release-hw4
+	$(MAKE) release-hw4
 
 release-lt-hw4:
 	$(MAKE) BUILD=$(BUILD_ROOT)/lt-hw4 APP_BASE=0x08008000 HW_TARGET_HW40=0 all

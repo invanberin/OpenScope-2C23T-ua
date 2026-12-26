@@ -85,10 +85,12 @@ Desktop client **2C23T Control** for Windows and Linux without installing Python
 
 Prebuilt files with SHA256 and flashing steps (u2.0, plus u16 and u17 from `hw-v0.4`): [prebuilt/](prebuilt/README.md).
 
-Building: `tools/build_hw4.sh` (zig 0.13.0) or upstream's `make release`. Tests: [docs/TESTING.md](docs/TESTING.md).
+Building: `tools/build_hw4.sh` (zig 0.13.0) or `make release` (clang and rust-lld). In this fork `make release` builds
+the **HW4.0 image only**: with the additions the image for older boards (`-08008000.bin`) is about 14.5 KB too large for its
+slot. For an older board use upstream's own releases. Tests: [docs/TESTING.md](docs/TESTING.md).
 Guided on-device test session: `pc-client/test_session.py` (see above); tests without probes: `pc-client/autotest.py`.
 
-The upstream README follows unchanged.
+The upstream README follows unchanged; what it says about images for boards older than HW4.0 applies to upstream only.
 
 ---
 

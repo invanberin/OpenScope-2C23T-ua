@@ -17,7 +17,7 @@ Statuses: **verified**, **partial**, **failure**, **not tested**. State as of 20
 | Protocol, event log, continuity tests | `tests/remote.c`, `tests/debuglog.c`, `tests/contact_beep.c` | pass |
 | Zero calibration via `CAL:ZERO` | `tests/scope_measurements.c`: start codes, before/after, noise, cancel | passes |
 | HW4.0 build | `tools/build_hw4.sh` | 245,754 B, fits |
-| Older boards (&lt;HW4.0) build | every file compiles with `-Werror`; the full u2.1 image was not built | not published |
+| Older boards (&lt;HW4.0) build | `make release-lt-hw4` on GitHub, 2026-12-26 | **does not fit**: 14,803 B over the 224 KB slot; not part of `make release` |
 | Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (upstream firmware simulator), `test_dmm_stats.py`, `test_bode.py`, `test_i18n.py` (translation completeness) | pass |
 | Client look | window screenshots with the simulator and synthetic frames (UART 115200, I2C 100 kHz, SPI) | checked by eye |
 
@@ -107,7 +107,7 @@ The prompts are in Ukrainian.
 - `zig cc` has no `-fsanitize=address,undefined`; locally gcc is used for that, CI uses clang.
 - The decoders see one 2048-sample frame on two channels: SPI has no CS line, words are split by clock
   pauses. A bit needs at least 3 samples — look at fast buses with a shorter timebase.
-- The older-board (&lt;HW4.0) build is not published: there is nothing to test it on.
+- The older-board (&lt;HW4.0) build is not supported: the image does not fit and there is nothing to test it on.
 - With upstream firmware the client runs in a limited mode: the scope gets only 300 visible points per
   channel, and there is no full buffer, scope settings, recipes, screen mirror, log or calibration.
 

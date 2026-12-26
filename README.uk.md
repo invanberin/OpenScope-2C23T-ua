@@ -99,7 +99,9 @@ upstream зробив лише для плат, старіших за HW4.0. Т�
 
 ## Збірка й тести
 
-- Прошивка: `tools/build_hw4.sh` (zig 0.13.0, `pip install ziglang==0.13.0`) або `make release` з upstream.
+- Прошивка: `tools/build_hw4.sh` (zig 0.13.0, `pip install ziglang==0.13.0`) або `make release` (clang і rust-lld).
+  У форку `make release` збирає **лише образ HW4.0**: з доповненнями образ для старіших плат (`-08008000.bin`) більший
+  за відведене місце приблизно на 14,5 КБ. Для старішої плати беріть випуски самого upstream.
 - Тести й план перевірки на приладі: [docs/TESTING.uk.md](docs/TESTING.uk.md).
 - Покрокова перевірка на приладі: `pc-client/test_session.py` (див. вище); тести без щупів: `pc-client/autotest.py`.
 - Протокол COM: [docs/PROTOCOL.md](docs/PROTOCOL.md).
