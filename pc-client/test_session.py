@@ -722,7 +722,10 @@ def s_arb():
     wave = arb_wave.preset("cardio", 256)
     path = arb_wave.write_to_disk(disks[0], "CARDIO", wave)
     print("    записано %s" % path)
-    ask("На приладі: Генератор → форма ARBITRARY → файл CARDIO, частота 100 Гц, вихід УВІМК.\n"
+    waves = {n.upper(): i for i, n in d.gen_waves()}
+    go("gen")
+    d.set_gen(True, waves["SINE"], 100, 50, 2.0)    # у довільній формі частоту на приладі не задати
+    ask("На приладі: Генератор → форма ARBITRARY → файл CARDIO, вихід УВІМК (100 Гц майстер уже задав).\n"
         "Щуп CH1 (x1) - на вихід генератора. Потім Enter.")
     go("scope")
     scope_cfg(tb=tb_index("2MS"), vdiv1=5, dc1=1, level=128 + 13)       # кадр 164 мс - 16 періодів по 125 відліків
@@ -971,11 +974,15 @@ def s_soak():
 
 
 def view_period(d):
-    """Період сигналу CH1 у видимому вікні приладу, нс, і час на точку."""
+    """Період сигналу CH1 у видимому вікні приладу й тривалість цього вікна, нс.
+
+    На HW4.0 збільшення показує менший шматок того самого запису (час на точку не змінюється), на платах з
+    апаратним записом - точки густіші; у обох випадках коротшає видимий відрізок."""
     a = d.scope()
     if not a["valid"] or not a["channels"][0]["volts"]:
         raise RuntimeError("немає кадру осцилографа")
-    return SM.pulse(a["channels"][0]["volts"], a["period_ns"])["period_ns"], a["period_ns"]
+    v = a["channels"][0]["volts"]
+    return SM.pulse(v, a["period_ns"])["period_ns"], len(v) * a["period_ns"]
 
 
 def loop_signal():
@@ -1019,7 +1026,7 @@ def s_hold_zoom():
         p0, t0 = view_period(d)
         d._send(":STOP")                               # SCPI без відповіді
         time.sleep(0.6)
-        # яка зі стрілок збільшує, видно з часу на точку. Якщо ВПРАВО зменшила, перше ВЛІВО лише поверне назад
+        # яка зі стрілок збільшує, видно з тривалості відрізка. Якщо ВПРАВО зменшила, перше ВЛІВО лише поверне назад
         for zoom_key in ("RIGHT", "LEFT", "LEFT"):
             key(zoom_key, 0.8)
             p1, t1 = view_period(d)
@@ -1033,8 +1040,8 @@ def s_hold_zoom():
         d.set_gen(False, waves["RECT"], 1000, 50, 2.0)
     good = all(p and abs(p / 1e6 - 1) < 0.05 for p in (p0, p1, p2))
     S.result("У14", "ТАК" if good and t1 < t0 and t2 == t0 else "НІ",
-             "період: %s мс до зупинки, %s у збільшеному кадрі, %s після пуску; час на точку %d → %d → %d нс" % (
-                 *("%.3f" % (p / 1e6) if p else "немає" for p in (p0, p1, p2)), t0, t1, t2))
+             "період: %s мс до зупинки, %s у збільшеному кадрі, %s після пуску; видимий відрізок %.1f → %.1f → %.1f мс"
+             % (*("%.3f" % (p / 1e6) if p else "немає" for p in (p0, p1, p2)), t0 / 1e6, t1 / 1e6, t2 / 1e6))
 
 
 @step("У12-до", "Перед прошиванням u2.1: записати налаштування й калібрування", ("u2.0",), only=True)

@@ -21,7 +21,8 @@ class Fake:
         self.ver, self.avg, self.lang, self.zoom, self.stopped = ver, 2, 1, 0, False
         self.cal = json.loads(json.dumps(CAL))
         self.scale_bug = self.sticky_zoom = False
-        self.widen_first = False
+        self.widen_first = self.crop = False
+        self.gen_calls = []
 
     def version(self):
         return self.ver
@@ -35,8 +36,8 @@ class Fake:
     def gen_waves(self):
         return [(0, "SINE"), (1, "RECT")]
 
-    def set_gen(self, *_a):
-        pass
+    def set_gen(self, *a):
+        self.gen_calls.append(a)
 
     def set_scope_cfg(self, _v):
         pass
@@ -58,8 +59,10 @@ class Fake:
                 self.zoom = 0
 
     def scope(self):
-        per = int(40000 / 2 ** self.zoom)
-        volts = [2.0 if (i * per) % 1000000 < 250000 else 0.0 for i in range(300)]
+        per, count = int(40000 / 2 ** self.zoom), 300
+        if self.crop:                                   # HW4.0: той самий крок, видно менше точок
+            per, count = 40000, min(300, int(300 / 2 ** self.zoom))
+        volts = [2.0 if (i * per) % 1000000 < 250000 else 0.0 for i in range(count)]
         return {"valid": True, "period_ns": 40000 if self.scale_bug else per, "channels": [{"volts": volts}]}
 
 
@@ -128,7 +131,20 @@ assert run("u2.1", "У14", f)["status"] == "НІ", "неправильний м�
 f = Fake("x-u2.1")
 f.sticky_zoom = True
 assert run("u2.1", "У14", f)["status"] == "НІ", "пуск не скинув збільшення"
+for widen_first in (False, True):
+    f = Fake("x-u2.1")
+    f.crop, f.widen_first = True, widen_first
+    assert run("u2.1", "У14", f)["status"] == "ТАК", "HW4.0: час на точку не змінюється"
+f = Fake("x-u2.1")
+f.crop = f.sticky_zoom = True
+assert run("u2.1", "У14", f)["status"] == "НІ", "HW4.0: пуск не скинув збільшення"
 assert run("u2.1", "У13", Fake("x-u2.1"))["status"] == "ТАК"
+
+# --- довільна форма: 100 Гц задає майстер, ще на синусі, до прохання вибрати ARBITRARY
+f, seen = Fake("x-u2.1"), []
+T.arb_wave.find_device_disks = lambda: [tempfile.mkdtemp(prefix="disk_")]
+run("u2.1", "П12", f, [lambda: seen.extend(f.gen_calls) or "п"])
+assert seen == [(True, 0, 100, 50, 2.0)], seen
 
 # --- звіт і стара незакінчена сесія (ключі без прошивки)
 md, zp = T.S.report()
