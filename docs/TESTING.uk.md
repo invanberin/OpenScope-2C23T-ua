@@ -18,7 +18,7 @@ English: [TESTING.md](TESTING.md).
 | Калібрування нуля з `CAL:ZERO` | `tests/scope_measurements.c`: коди запуску, «до/після», шум, скасування | проходить |
 | Збірка HW4.0 | `tools/build_hw4.sh` | 245 754 Б, вміщається |
 | Збірка для старих плат (&lt;HW4.0) | `make release-lt-hw4` на GitHub, 2026-12-26 | **не вміщається**: на 14 803 Б більше за 224 КБ; у `make release` не входить |
-| Програма для ПК | `test_link.py` (симулятор), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (симулятор прошивки upstream), `test_dmm_stats.py`, `test_bode.py`, `test_i18n.py` (повнота перекладу) | проходять |
+| Програма для ПК | `test_link.py` (симулятор), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (симулятор прошивки upstream), `test_dmm_stats.py`, `test_bode.py`, `test_i18n.py` (повнота перекладу), `test_wizard.py` (майстер перевірки) | проходять |
 | Вигляд програми | знімки вікна з симулятором і синтетичними кадрами (UART 115200, I2C 100 кГц, SPI) | перевірено очима |
 
 Запуск хост-тестів (Linux, без clang):
@@ -27,7 +27,7 @@ English: [TESTING.md](TESTING.md).
 pip install ziglang==0.13.0
 make -k test CLANG="python3 -m ziglang cc" \
   HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
-cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream test_dmm_stats test_bode test_i18n; do python3 $t.py; done
+cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream test_dmm_stats test_bode test_i18n test_wizard; do python3 $t.py; done
 ```
 
 `-UNDEBUG` потрібен: `zig cc` з `-O2` сам вмикає `NDEBUG`, і тоді `assert` у тестах зникають.
@@ -45,14 +45,15 @@ cd pc-client
 python3 test_session.py
 ```
 
-Він питає, яка прошивка прошита (u2.0, u17 або чиста upstream), і проводить по кроках таблиць нижче. Усе, що
+Він питає, яка прошивка прошита (u2.1, u2.0, u17 або чиста upstream), і проводить по кроках таблиць нижче. Усе, що
 можна, робить і перевіряє сам: перемикає режими, налаштовує осцилограф і генератор, читає журнал приладу (він
 відрізняє фізичні кнопки від натискань з ПК, записує кожен писк прозвонки з тривалістю, застосування режиму USB і
 перезапуск), рахує вимірювання й спектр із кадру, запускає `autotest.py`. Від людини — лише фізичні дії (натиснути
 кнопку, перемкнути USB, під'єднати щуп, вимкнути й увімкнути) і відповідь «так/ні», коли треба подивитися або
 послухати. Будь-який крок можна пропустити («п»), сесію — перервати («в») і продовжити пізніше, зокрема після
 перепрошивки на іншу версію. Результат — тека `журнали/перевірка-<дата-час>/` зі `звіт.md` (таблиця для issue),
-знімками екрана, кадрами CSV і архів `.zip` для прикріплення. Сам майстер перевірено лише на симуляторах.
+знімками екрана, кадрами CSV і архів `.zip` для прикріплення. Щоб перевірити перехід на u2.1 (У12), перед
+прошиванням виконайте на u2.0 крок «У12-до»: він записує налаштування й таблицю нуля. Сам майстер перевірено лише на симуляторах.
 
 ### Прошивка
 

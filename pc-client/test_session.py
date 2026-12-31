@@ -3,11 +3,11 @@
 
 Запуск (програму 2C23T Control перед цим закрити - вона тримає порт):
     python3 test_session.py [--port=/dev/ttyACM0] [--dir=тека-для-звітів]
-Спершу питає, яку прошивку прошито (u2.0, u17 або чиста upstream), і показує список кроків. Кожен крок
+Спершу питає, яку прошивку прошито (u2.1, u2.0, u17 або чиста upstream), і показує список кроків. Кожен крок
 можна пропустити («п»), сесію - перервати («в») і продовжити пізніше: стан зберігається, і наступний
 запуск пропонує продовжити з того місця (зручно, коли між кроками треба перепрошити прилад).
 
-Результат - тека журнали/перевірка-<дата-час>/: звіт.md (таблиця У1-У11, П1-П19 для GitHub), журнал
+Результат - тека журнали/перевірка-<дата-час>/: звіт.md (таблиця У1-У14, П1-П19 для GitHub), журнал
 сесії, знімки екрана, кадри осцилографа в CSV, звіти автотесту, і архів .zip усього цього - його можна
 просто прикріпити до issue: https://github.com/invanberin/OpenScope-2C23T-ua/issues
 
@@ -35,11 +35,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FLAGS = dict((a.split("=", 1) + [""])[:2] for a in sys.argv[1:] if a.startswith("--"))
 LOGS = FLAGS.get("--dir") or os.path.join(HERE, "журнали")
 STATE_PATH = os.path.join(LOGS, "перевірка-стан.json")
+UPGRADE_PATH = os.path.join(LOGS, "перед-оновленням.json")   # У12: що було збережено на u2.0
 PORT_OVERRIDE = FLAGS.get("--port") or None
 
 PID_NAMES = {0x5720: "ДИСК+COM (2E3C:5720)", 0x5722: "COM (2E3C:5722)", 0x5723: "ДИСК (2E3C:5723)"}
-USB_ROW = {"u2.0": 7, "u17": 4}          # скільки разів ВПРАВО від першого пункту до USB у сітці налаштувань
-LANG_ROW = {"u2.0": 6, "u17": 5}
+FIRMWARES = {"1": "u2.1", "2": "u2.0", "3": "u17", "4": "upstream"}
 
 
 # =============================================================================================
@@ -63,6 +63,11 @@ class Session:
             done = sum(1 for r in old["results"].values() if r["status"] != "ПРОП")
             if ask_yes("Є незакінчена перевірка (%s, виконано кроків: %d). Продовжити її?" % (old["started"], done)):
                 self.state = old
+                for part in ("results", "notes"):    # до u2.1 ключем був лише номер кроку, без прошивки
+                    for k in [k for k in old[part] if ":" not in k]:
+                        v = old[part].pop(k)
+                        fw = v.get("firmware") if part == "results" else self._note_fw(old, k)
+                        old[part]["%s:%s" % (fw or "?", k)] = v
         if self.state is None:
             out = os.path.join(LOGS, "перевірка-" + time.strftime("%Y%m%d-%H%M%S"))
             os.makedirs(out, exist_ok=True)
@@ -83,9 +88,21 @@ class Session:
             self.logf.write(time.strftime("%H:%M:%S  ") + text + "\n")
             self.logf.flush()
 
+    @staticmethod
+    def _note_fw(old, tid):
+        return next((k.split(":", 1)[0] for k in old["results"] if k.endswith(":" + tid)), None)
+
+    def rkey(self, tid):
+        """Той самий крок на різних прошивках - різні результати."""
+        return "%s:%s" % (self.state.get("firmware") or "?", tid)
+
+    def get(self, tid):
+        """Результат кроку для прошивки, яка зараз у приладі, або None."""
+        return self.state["results"].get(self.rkey(tid))
+
     def result(self, tid, status, detail=""):
         """status: ТАК / НІ / ПРОП / ДИВ (треба подивитися людині) / ЧАСТКОВО."""
-        self.state["results"][tid] = {"status": status, "detail": detail, "when": time.strftime("%Y-%m-%d %H:%M"),
+        self.state["results"][self.rkey(tid)] = {"status": status, "detail": detail, "when": time.strftime("%Y-%m-%d %H:%M"),
                                       "firmware": self.state.get("firmware")}
         self.save()
         self.log("  → %s %s%s" % (tid, status, (": " + detail) if detail else ""))
@@ -98,16 +115,20 @@ class Session:
                 "Почато: %s. Програма: 2C23T Control (test_session.py). Прошивки в сесії: %s." % (
                     self.state["started"], ", ".join(sorted(set(r.get("firmware") or "?" for r in
                                                                  self.state["results"].values()))) or "-"),
-                "", "| № | Що | Результат | Подробиці |", "|---|---|---|---|"]
-        for step in STEPS:
-            r = self.state["results"].get(step.tid)
-            if not r:
-                continue
-            note = self.state["notes"].get(step.tid, "")
-            det = r["detail"] + ((" Примітка: " + note) if note else "")
-            rows.append("| %s | %s | %s | %s |" % (step.tid, step.title, r["status"], det.replace("|", "/")))
-        rows += ["", "Невиконані кроки: " + (", ".join(s.tid for s in STEPS if s.tid not in self.state["results"])
-                                           or "немає"), ""]
+                "", "| Прошивка | № | Що | Результат | Подробиці |", "|---|---|---|---|---|"]
+        used = sorted(set(k.split(":", 1)[0] for k in self.state["results"]))
+        missing = []
+        for fw in used:
+            for step in STEPS:
+                r = self.state["results"].get("%s:%s" % (fw, step.tid))
+                if not r:
+                    if fw in step.firmware:
+                        missing.append("%s (%s)" % (step.tid, fw))
+                    continue
+                note = self.state["notes"].get("%s:%s" % (fw, step.tid), "")
+                det = r["detail"] + ((" Примітка: " + note) if note else "")
+                rows.append("| %s | %s | %s | %s | %s |" % (fw, step.tid, step.title, r["status"], det.replace("|", "/")))
+        rows += ["", "Невиконані кроки: " + (", ".join(missing) or "немає"), ""]
         with open(self.path("звіт.md"), "w", encoding="utf-8") as f:
             f.write("\n".join(rows))
         zpath = self.out.rstrip(os.sep) + ".zip"
@@ -159,7 +180,7 @@ def ask_yes(text):
 def ask_note(tid):
     t = input("    Примітка (Enter - без примітки): ").strip()
     if t:
-        S.state["notes"][tid] = t
+        S.state["notes"][S.rkey(tid)] = t
         S.save()
 
 
@@ -350,7 +371,11 @@ class Step:
 STEPS = []
 
 
-def step(tid, title, firmware=("u2.0",), needs=""):
+def step(tid, title, firmware=("u2.0",), needs="", only=False):
+    """Усе, що для u2.0, годиться й для u2.1, якщо не вказано only=True."""
+    if "u2.0" in firmware and not only:
+        firmware = ("u2.1",) + tuple(firmware)
+
     def wrap(fn):
         STEPS.append(Step(tid, title, firmware, fn, needs))
         return fn
@@ -362,9 +387,9 @@ def step(tid, title, firmware=("u2.0",), needs=""):
 def s_version():
     d = fork()
     ver = d.version()
-    want = "-u2." if S.state["firmware"] == "u2.0" else "-u17"
+    want = "-" + S.state["firmware"]
     st = d.settings()
-    S.result("У1", "ТАК" if want in ver else "НІ", "VER? = %s, налаштування читаються (%d полів)" % (ver, len(st)))
+    S.result("У1", "ТАК" if ver.endswith(want) else "НІ", "VER? = %s, налаштування читаються (%d полів)" % (ver, len(st)))
 
 
 @step("П1", "Порт знаходиться сам (за USB ID)", ("u2.0", "u17"))
@@ -376,6 +401,46 @@ def s_autoport():
         S.result("П1", "ТАК", "%s, %s" % (p, PID_NAMES.get(pid, "PID %s" % (hex(pid) if pid else "?"))))
     except L.LinkError as e:
         S.result("П1", "НІ", str(e))
+
+
+def upgrade_diff(before, now, skip=()):
+    """Чим налаштування й таблиця нуля відрізняються від збережених перед оновленням: список рядків."""
+    out = ["%s %d→%d" % (k, v, now["settings"].get(k, -1)) for k, v in before["settings"].items()
+           if k not in skip and now["settings"].get(k) != v]
+    n = sum(1 for part in ("bias", "rate") for a, b in zip(before["cal"][part], now["cal"][part])
+            for x, y in zip(a, b) if x != y)
+    if n:
+        out.append("таблиця нуля: інших чисел %d з 36" % n)
+    return out
+
+
+def read_kept(d):
+    return {"settings": d.settings(), "cal": d.cal_get()}
+
+
+@step("У12", "Перехід з u2.0: мова, USB, усереднення й калібрування збереглися", ("u2.1",))
+def s_upgrade():
+    if not os.path.exists(UPGRADE_PATH):
+        print("    Немає збереженого стану з u2.0. Його записує крок У12-до, коли в приладі ще u2.0.")
+        raise Skip()
+    with open(UPGRADE_PATH, encoding="utf-8") as f:
+        before = json.load(f)
+    d = fork()
+    if not ask_yes("Стан на u2.0 записано %s. Після цього u2.1 прошито, а налаштування не змінювали?" % before["when"]):
+        raise Skip()
+    lost = upgrade_diff(before, read_kept(d))
+    # друга половина: перше збереження у новому форматі й читання після вимкнення
+    avg = 1 if before["settings"]["усереднення"] != 1 else 2
+    ask("Змініть усереднення: осцилограф → довге CH1 → Усереднення → %s.\n"
+        "Вимкніть прилад кнопкою живлення, зачекайте 3 с, увімкніть. Потім Enter." % L.Device.AVG_VALUES[avg])
+    DEV.close()
+    d = DEV.open(40)
+    now = read_kept(d)
+    lost2 = upgrade_diff(before, now, skip=("усереднення",))
+    if now["settings"]["усереднення"] != avg:
+        lost2.append("усереднення: чекаю %d, є %d" % (avg, now["settings"]["усереднення"]))
+    S.result("У12", "НІ" if lost or lost2 else "ТАК", "після прошивання: %s; після зміни й вимкнення: %s" % (
+        ", ".join(lost) or "усе збереглося", ", ".join(lost2) or "усе збереглося"))
 
 
 @step("У6", "Фізичні ВГОРУ/ВНИЗ у сітці налаштувань", ("u2.0", "u17"))
@@ -598,7 +663,7 @@ def s_loop():
 @step("П7", "Спектр: пік синуса 1 кГц, непарні гармоніки меандру, Flat-top ±1 %", ("u2.0", "u17"), "один щуп")
 def s_spectrum():
     d = fork()
-    if "П15" not in S.state["results"]:
+    if not S.get("П15"):
         ask("Щуп CH1 (x1) - на вихід генератора приладу, земля - на землю генератора. Потім Enter.")
     waves = {n.upper(): i for i, n in d.gen_waves()}
     go("gen")
@@ -719,7 +784,7 @@ def s_bode():
 @step("П19", "Декодер ШІМ: прямокутник генератора 1 кГц 25 %", ("u2.0", "u17"), "один щуп")
 def s_pwm():
     d = fork()
-    if "П15" not in S.state["results"] and "П7" not in S.state["results"]:
+    if not S.get("П15") and not S.get("П7"):
         ask("Щуп CH1 (x1) - на вихід генератора приладу, земля - на землю генератора. Потім Enter.")
     waves = {n.upper(): i for i, n in d.gen_waves()}
     go("gen")
@@ -905,6 +970,93 @@ def s_soak():
     ask("Вимкніть усереднення назад. Потім Enter.")
 
 
+def view_period(d):
+    """Період сигналу CH1 у видимому вікні приладу, нс, і час на точку."""
+    a = d.scope()
+    if not a["valid"] or not a["channels"][0]["volts"]:
+        raise RuntimeError("немає кадру осцилографа")
+    return SM.pulse(a["channels"][0]["volts"], a["period_ns"])["period_ns"], a["period_ns"]
+
+
+def loop_signal():
+    """Генератор 1 кГц, шпаруватість 25 % на CH1; розгортка 1 мс/под."""
+    d = fork()
+    ask("Щуп CH1 (перемикач на щупі x1) - на вихід генератора приладу, затискач землі - на землю\n"
+        "генератора. Потім Enter.")
+    go("scope")
+    waves = {n: i for i, n in d.gen_waves()}
+    d.set_gen(True, waves["RECT"], 1000, 25, 2.0)
+    scope_cfg(vdiv1=4, tb=tb_index("1MS"), level=150)
+    time.sleep(1.5)
+    return d, waves
+
+
+@step("У13", "Вимірювання на екрані приладу сходяться з генератором", ("u2.1",), "один щуп")
+def s_device_measure():
+    d, waves = loop_signal()
+    try:
+        ask("На приладі: осцилограф → меню вимірювань (MEAS). Увімкніть для CH1: Період, Заповн., Високий,\n"
+            "Низький, Фронт, Спад. Крайнє праве поле - Запис. Вийдіть з меню. Потім Enter.")
+        time.sleep(1.0)
+        snapshot("вимірювання-запис")
+        ok = ask_yes("Період ≈ 1 мс, Заповн. ≈ 25 %, Високий ≈ 250 мкс, Низький ≈ 750 мкс?")
+        ask("Тепер крайнє праве поле меню вимірювань - Екран. Потім Enter.")
+        time.sleep(1.0)
+        snapshot("вимірювання-екран")
+        ok2 = ask_yes("Числа ті самі?")
+        fits = ask_yes("Підписи українською й нічого не налазить одне на одне?")
+        ask_note("У13")
+        S.result("У13", "ТАК" if ok and ok2 and fits else "НІ", "Запис: %s; Екран: %s; підписи: %s (оцінка людини, "
+                 "знімки вимірювання-*.png)" % tuple("так" if x else "ні" for x in (ok, ok2, fits)))
+    finally:
+        d.set_gen(False, waves["RECT"], 1000, 50, 2.0)
+
+
+@step("У14", "Збільшення зупиненого кадру: час у програмі правильний, пуск його скидає", ("u2.1",), "один щуп")
+def s_hold_zoom():
+    d, waves = loop_signal()
+    try:
+        p0, t0 = view_period(d)
+        d._send(":STOP")                               # SCPI без відповіді
+        time.sleep(0.6)
+        # яка зі стрілок збільшує, видно з часу на точку. Якщо ВПРАВО зменшила, перше ВЛІВО лише поверне назад
+        for zoom_key in ("RIGHT", "LEFT", "LEFT"):
+            key(zoom_key, 0.8)
+            p1, t1 = view_period(d)
+            if t1 < t0:
+                break
+        snapshot("збільшений-кадр")
+        d._send(":RUN")
+        time.sleep(1.5)
+        p2, t2 = view_period(d)
+    finally:
+        d.set_gen(False, waves["RECT"], 1000, 50, 2.0)
+    good = all(p and abs(p / 1e6 - 1) < 0.05 for p in (p0, p1, p2))
+    S.result("У14", "ТАК" if good and t1 < t0 and t2 == t0 else "НІ",
+             "період: %s мс до зупинки, %s у збільшеному кадрі, %s після пуску; час на точку %d → %d → %d нс" % (
+                 *("%.3f" % (p / 1e6) if p else "немає" for p in (p0, p1, p2)), t0, t1, t2))
+
+
+@step("У12-до", "Перед прошиванням u2.1: записати налаштування й калібрування", ("u2.0",), only=True)
+def s_before_upgrade():
+    fork()
+    ask("Останній крок на u2.0, виконуйте його перед прошиванням u2.1. На приладі: Налаштування → Мова →\n"
+        "УКРАЇНСЬКА, USB → COM; осцилограф → довге CH1 → Усереднення → 16. Потім вимкніть прилад кнопкою\n"
+        "живлення, зачекайте 3 с, увімкніть. Потім Enter.")
+    DEV.close()
+    d = DEV.open(40)
+    kept = dict(read_kept(d), when=time.strftime("%Y-%m-%d %H:%M"), version=d.version())
+    with open(UPGRADE_PATH, "w", encoding="utf-8") as f:
+        json.dump(kept, f, ensure_ascii=False, indent=1)
+    with open(S.path("калібрування-перед-u2.1.json"), "w", encoding="utf-8") as f:
+        json.dump(kept["cal"], f)
+    st = kept["settings"]
+    ok = st["мова"] == 1 and st["усереднення"] == 2
+    S.result("У12-до", "ТАК" if ok else "ЧАСТКОВО", "мова %d, USB %d, усереднення %d; таблицю нуля збережено в "
+             "калібрування-перед-u2.1.json. Тепер прошийте u2.1 і запустіть майстра знову" % (
+                 st["мова"], st["usb"], st["усереднення"]))
+
+
 # ---------------------------------------------------------------- прошивка upstream
 @step("П14", "Обмежений режим з чистою прошивкою upstream (автотест)", ("upstream",))
 def s_upstream():
@@ -931,7 +1083,7 @@ def s_upstream():
 
 @step("П17", "Знімок екрана через SHOT (з прошивкою upstream)", ("upstream",), "USB ДИСК+COM")
 def s_shot():
-    if "П17" in S.state["results"]:
+    if S.get("П17"):
         return                                     # уже перевірено в П14 (autotest, розділ up_shot)
     S.result("П17", "ПРОП", "автотест у П14 не дійшов до SHOT: потрібен диск приладу (USB ДИСК+COM)")
 
@@ -947,7 +1099,7 @@ def s_packaged():
     S.result("П13", "ТАК" if ok else "НІ", "ОС: %s" % (osname or "?"))
 
 
-@step("П5", "Інструмент upstream (FNIRSI 2C23T Studio) з прошивкою u2.0", ("u2.0",), "FNIRSI 2C23T Studio")
+@step("П5", "Інструмент upstream (FNIRSI 2C23T Studio) з прошивкою форку", ("u2.0",), "FNIRSI 2C23T Studio")
 def s_studio():
     DEV.close()
     ask("Запустіть FNIRSI 2C23T Studio (або інший інструмент upstream) і підключіться до приладу.\n"
@@ -964,16 +1116,16 @@ def main():
     print(__doc__.split("\n\n")[0])
     S.start()
     fw = S.state.get("firmware")
-    choices = {"1": "u2.0", "2": "u17", "3": "upstream"}
-    print("\nЯка прошивка зараз у приладі?  1) u2.0   2) u17 (гілка hw-v0.4)   3) чиста upstream v2026.12.4")
+    choices = FIRMWARES
+    print("\nЯка прошивка зараз у приладі?  1) u2.1   2) u2.0   3) u17 (гілка hw-v0.4)   4) чиста upstream")
     a = input("    [%s]: " % ({v: k for k, v in choices.items()}.get(fw, "1"))).strip() or \
         {v: k for k, v in choices.items()}.get(fw, "1")
-    S.state["firmware"] = choices.get(a, "u2.0")
+    S.state["firmware"] = choices.get(a, "u2.1")
     S.save()
     steps = [s for s in STEPS if S.state["firmware"] in s.firmware]
     print("\nКроки для прошивки %s (✓ - уже є результат, · - пропущено):" % S.state["firmware"])
     for i, s in enumerate(steps):
-        r = S.state["results"].get(s.tid)
+        r = S.get(s.tid)
         print("  %2d. %s %-4s %s%s" % (i + 1, {None: " ", "ПРОП": "·"}.get(r and r["status"], "✓"), s.tid, s.title,
                                      ("  [потрібно: %s]" % s.needs) if s.needs else ""))
     sel = input("\nEnter - усі невиконані й пропущені по черзі; «все» - усі заново; або номери через кому: ").strip().lower()
@@ -982,7 +1134,7 @@ def main():
     elif sel:
         todo = [steps[int(x) - 1] for x in sel.replace(" ", "").split(",") if x.isdigit() and 0 < int(x) <= len(steps)]
     else:
-        todo = [s for s in steps if S.state["results"].get(s.tid, {"status": "ПРОП"})["status"] == "ПРОП"]
+        todo = [s for s in steps if (S.get(s.tid) or {"status": "ПРОП"})["status"] == "ПРОП"]
     try:
         for s in todo:
             print("\n" + "=" * 78)
@@ -1003,7 +1155,11 @@ def main():
         DEV.close()
     md, zp = S.report()
     print("\nЗвіт: %s\nАрхів для GitHub issue: %s" % (md, zp))
-    left = [s.tid for s in STEPS if s.tid not in S.state["results"]]
+    used = set(k.split(":", 1)[0] for k in S.state["results"])
+    if "u2.0:У12-до" in S.state["results"]:
+        used.add("u2.1")                            # далі ще перевірка після оновлення - сесію не закривати
+    left = [s.tid for s in STEPS for fw in s.firmware
+            if fw in used and "%s:%s" % (fw, s.tid) not in S.state["results"]]
     if not left:
         os.remove(STATE_PATH)
         print("Усі кроки мають результат - сесію закрито.")

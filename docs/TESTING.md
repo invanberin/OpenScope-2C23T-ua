@@ -18,7 +18,7 @@ Statuses: **verified**, **partial**, **failure**, **not tested**. State as of 20
 | Zero calibration via `CAL:ZERO` | `tests/scope_measurements.c`: start codes, before/after, noise, cancel | passes |
 | HW4.0 build | `tools/build_hw4.sh` | 245,754 B, fits |
 | Older boards (&lt;HW4.0) build | `make release-lt-hw4` on GitHub, 2026-12-26 | **does not fit**: 14,803 B over the 224 KB slot; not part of `make release` |
-| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (upstream firmware simulator), `test_dmm_stats.py`, `test_bode.py`, `test_i18n.py` (translation completeness) | pass |
+| Desktop client | `test_link.py` (simulator), `test_presets.py`, `test_u2.py`, `test_scope_math.py`, `test_bus_decode.py`, `test_arb_wave.py`, `test_upstream.py` (upstream firmware simulator), `test_dmm_stats.py`, `test_bode.py`, `test_i18n.py` (translation completeness), `test_wizard.py` (the guided session) | pass |
 | Client look | window screenshots with the simulator and synthetic frames (UART 115200, I2C 100 kHz, SPI) | checked by eye |
 
 Running the host tests (Linux, no clang):
@@ -27,7 +27,7 @@ Running the host tests (Linux, no clang):
 pip install ziglang==0.13.0
 make -k test CLANG="python3 -m ziglang cc" \
   HOST_TEST_FLAGS="-std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -ffunction-sections -fdata-sections"
-cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream test_dmm_stats test_bode test_i18n; do python3 $t.py; done
+cd pc-client && for t in test_link test_presets test_u2 test_scope_math test_bus_decode test_arb_wave test_upstream test_dmm_stats test_bode test_i18n test_wizard; do python3 $t.py; done
 ```
 
 `-UNDEBUG` is needed: `zig cc -O2` defines `NDEBUG` by itself, which removes the tests' `assert`s.
@@ -45,14 +45,15 @@ cd pc-client
 python3 test_session.py
 ```
 
-It asks which firmware is flashed (u2.0, u17 or plain upstream) and walks through the tables below. It does and
+It asks which firmware is flashed (u2.1, u2.0, u17 or plain upstream) and walks through the tables below. It does and
 checks whatever it can by itself: switches modes, sets up the scope and generator, reads the device log (which
 tells physical keys from PC key presses and records every continuity beep with its duration, applied USB modes
 and restarts), computes measurements and the spectrum from the capture, runs `autotest.py`. The person only does
 physical actions (press a key, switch USB, connect a probe, power-cycle) and answers yes/no where something has
 to be seen or heard. Any step can be skipped ("п"), the session stopped ("в") and resumed later, also after
 reflashing another version. The result is a `журнали/перевірка-<date-time>/` folder with `звіт.md` (a table for
-an issue), screenshots, CSV captures, and a `.zip` to attach. The wizard itself is tested only against simulators.
+an issue), screenshots, CSV captures, and a `.zip` to attach. To check the upgrade to
+u2.1 (U12), run the step "У12-до" on u2.0 before flashing: it saves the settings and the zero table. The wizard itself is tested only against simulators.
 The prompts are in Ukrainian.
 
 ### Firmware
